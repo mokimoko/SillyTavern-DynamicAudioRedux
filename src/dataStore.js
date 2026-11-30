@@ -10,15 +10,15 @@
  *   - Loaded once on init() (cached in memory)
  *   - Hydrates trackLibrary.metadata + extension_settings.audio.playlists
  *     so existing read sites keep working without changes
- *   - Listens to audioEvents.playlistsChanged + .trackListChanged and
- *     schedules a debounced save — no call site needs to know about us
- *   - sendBeacon flush on page unload (skipped if payload > 60KB)
+ *   - Listens to playlist edits and
+ *     debounces them alongside metadata and folder edits
+ *   - Serialized saves back up the last good library before overwriting
+ *   - Unreadable libraries load in memory with disk writes blocked
  *
  * Migration: on first run with no file, seeds from
  *   extension_settings.audio.{track_metadata,playlists,character_defaults}
  */
 
-import { getRequestHeaders } from '../../../../../script.js';
 import { extension_settings } from '../../../../extensions.js';
 
 import {
@@ -27,95 +27,24 @@ import {
     audioEvents,
     debugLog,
 } from './state.js';
+import { darToast } from './ui.js';
+import { downloadLibrary, uploadLibrary, BACKUP_FILENAME } from './libraryFile.js';
 
-const FILENAME = 'dar_library.json';
-const FILE_URL = `/user/files/${FILENAME}`;
 const DEBOUNCE_MS = 2000;
-const BEACON_LIMIT_BYTES = 60_000;
 const SCHEMA_VERSION = 1;
-
-// ---- In-memory cache ----
 let cache = null;
 let loaded = false;
-
-// ---- Debounce state ----
+let writable = false;
+let lastGood = null;
 let saveTimer = null;
 let pendingSave = false;
-let unloadRegistered = false;
+let revision = 0;
+let saveChain = Promise.resolve();
 
-// ============================================================
-// File API helpers — upload base64 to /api/files/upload,
-// download via GET on /user/files/<name>
-// ============================================================
-
-function encodeBase64(jsonString) {
-    const bytes = new TextEncoder().encode(jsonString);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
+function requireWritable() {
+    if (!loaded || !writable) {
+        throw new Error('Audio library saves are blocked. Restore dar_library.json and reload.');
     }
-    return btoa(binary);
-}
-
-function decodeBase64(b64) {
-    const binary = atob(b64.trim());
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
-}
-
-/**
- * Parse the library file. It should be plain JSON, but a bad save path can leave
- * it base64-encoded on disk (the payload we POST wasn't decoded server-side).
- * A raw JSON.parse on that throws — which would make initDataStore() fall back
- * to settings and silently drop imported tracks/playlists (the "my library got
- * wiped" bug). So we self-heal: on a parse failure, try decoding base64 and
- * parsing again. The next save rewrites the file as plain JSON, so this recovers
- * cleanly rather than losing data. If it's neither, the original error surfaces.
- */
-function parseLibraryText(text) {
-    try {
-        return JSON.parse(text);
-    } catch (parseErr) {
-        try {
-            const data = JSON.parse(decodeBase64(text));
-            debugLog('dar_library.json was base64-encoded on disk; decoded transparently (it will be rewritten as plain JSON on the next save).');
-            return data;
-        } catch {
-            throw parseErr; // not base64 either — surface the real JSON error
-        }
-    }
-}
-
-async function uploadJSON(data) {
-    const json = JSON.stringify(data, null, 2);
-    const base64 = encodeBase64(json);
-
-    const response = await fetch('/api/files/upload', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ name: FILENAME, data: base64 }),
-    });
-
-    if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`dar_library upload failed: ${errorText}`);
-    }
-    return (await response.json()).path;
-}
-
-async function downloadJSON() {
-    const response = await fetch(FILE_URL, {
-        method: 'GET',
-        headers: getRequestHeaders(),
-    });
-    if (response.status === 404) return null;
-    if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`dar_library download failed: ${errorText}`);
-    }
-    const text = await response.text();
-    return parseLibraryText(text);
 }
 
 // ============================================================
@@ -167,66 +96,60 @@ function snapshotForSave() {
 // ============================================================
 
 function scheduleSave() {
+    if (!writable) return;
     pendingSave = true;
+    revision++;
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+    saveTimer = setTimeout(() => {
         saveTimer = null;
-        try {
-            snapshotForSave();
-            await uploadJSON(cache);
-            pendingSave = false;
-            debugLog(`dar_library.json saved (${Object.keys(cache.tracks).length} tracks, ${Object.keys(cache.playlists).length} playlists, ${Object.keys(cache.folders).length} folders)`);
-        } catch (e) {
-            console.error(DEBUG_PREFIX, 'Debounced dar_library save failed:', e);
-            // Leave pendingSave=true so unload flush still attempts
-        }
+        saveImmediate().catch(error => {
+            console.error(DEBUG_PREFIX, 'Audio library save failed:', error);
+            darToast.error('Audio library could not be saved. Check your connection and the recovery backup.');
+        });
     }, DEBOUNCE_MS);
 }
 
 async function saveImmediate() {
+    requireWritable();
     if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
     }
+    pendingSave = true;
     snapshotForSave();
-    await uploadJSON(cache);
-    pendingSave = false;
-    debugLog(`dar_library.json saved (immediate)`);
+    // Freeze the snapshot before queuing it so concurrent edits cannot change
+    // a request already in flight. Back up the previous successful version first.
+    const snapshot = JSON.parse(JSON.stringify(cache));
+    const savingRevision = revision;
+    const save = saveChain.catch(() => {}).then(async () => {
+        await uploadLibrary(lastGood || snapshot, BACKUP_FILENAME);
+        await uploadLibrary(snapshot);
+        lastGood = snapshot;
+        if (revision === savingRevision) pendingSave = false;
+        debugLog('dar_library.json saved with recovery backup');
+    });
+    saveChain = save;
+    await save;
 }
 
 function flushOnUnload() {
-    if (!pendingSave) return;
-    try {
-        snapshotForSave();
-        const json = JSON.stringify(cache, null, 2);
-        const base64 = encodeBase64(json);
-        const payload = JSON.stringify({ name: FILENAME, data: base64 });
-
-        if (payload.length < BEACON_LIMIT_BYTES) {
-            navigator.sendBeacon(
-                '/api/files/upload',
-                new Blob([payload], { type: 'application/json' }),
-            );
-        }
-        // If payload exceeds the beacon limit, the most recent debounced save
-        // (≤2s old) is our safety net. Better than dropping a partial write.
-    } catch (e) {
-        console.error(DEBUG_PREFIX, 'dar_library unload flush failed:', e);
-    }
-    pendingSave = false;
+    // Use the same serialized writer as normal saves; a beacon could race an
+    // older in-flight upload and overwrite newer data. Page exit is best effort.
+    flushStore().catch(error => console.error(DEBUG_PREFIX, 'Audio library flush failed:', error));
 }
 
-// markDirty is the external "something changed" signal.
-// Called by audioEvents listeners; also exposed for direct callers
-// (e.g. folder import after a bulk add wants to ensure a save).
 export function markDirty() {
-    if (!loaded) return; // Guard against pre-init dispatches
-    scheduleSave();
+    if (loaded && writable) scheduleSave();
 }
 
 export async function flushStore() {
-    if (!loaded || !pendingSave) return;
-    await saveImmediate();
+    requireWritable();
+    if (pendingSave) await saveImmediate();
+    else await saveChain;
+}
+
+export function isStoreWritable() {
+    return loaded && writable;
 }
 
 // ============================================================
@@ -257,7 +180,7 @@ function migrateFromSettings() {
     if (migrated) {
         debugLog('Migrated track_metadata / playlists / character_defaults from extension_settings → user/files/dar_library.json. Settings copies retained as redundancy until next ST update.');
     }
-    return seed;
+    return JSON.parse(JSON.stringify(seed));
 }
 
 // ============================================================
@@ -269,55 +192,53 @@ export async function initDataStore() {
 
     let didMigrate = false;
     try {
-        const existing = await downloadJSON();
-        if (existing && typeof existing === 'object') {
-            // Defensive merge against an empty store so missing top-level keys
-            // (e.g. a v1 file that pre-dates folders/) don't crash readers.
-            const empty = createEmptyStore();
-            cache = {
-                version: existing.version || SCHEMA_VERSION,
-                lastModified: existing.lastModified || new Date().toISOString(),
-                tracks:            existing.tracks            || empty.tracks,
-                folders:           existing.folders           || empty.folders,
-                playlists:         existing.playlists         || empty.playlists,
-                characterDefaults: existing.characterDefaults || empty.characterDefaults,
-            };
-            debugLog(`dar_library.json loaded: ${Object.keys(cache.tracks).length} tracks, ${Object.keys(cache.playlists).length} playlists, ${Object.keys(cache.folders).length} folders`);
+        const existing = await downloadLibrary();
+        if (existing) {
+            cache = { ...createEmptyStore(), ...existing };
+            lastGood = JSON.parse(JSON.stringify(cache));
+            writable = true;
         } else {
-            // No file yet — seed from existing settings (one-time migration)
-            cache = migrateFromSettings();
-            didMigrate = true;
+            // A 404 is the only first-run signal. If a backup exists, recover
+            // in memory and leave both files untouched until the user restores.
+            const backup = await downloadLibrary(BACKUP_FILENAME);
+            if (backup) {
+                cache = { ...createEmptyStore(), ...backup };
+                darToast.error('Audio library is missing. Loaded dar_library.backup.json for recovery. Saves are blocked; restore dar_library.json and reload.', { duration: 0 });
+            } else {
+                cache = migrateFromSettings();
+                writable = true;
+                didMigrate = true;
+            }
         }
-    } catch (e) {
-        console.error(DEBUG_PREFIX, 'Failed to load dar_library.json, starting empty:', e);
-        cache = createEmptyStore();
-        didMigrate = true;
+    } catch (error) {
+        console.error(DEBUG_PREFIX, 'Audio library could not be loaded; disk writes blocked:', error);
+        try {
+            const backup = await downloadLibrary(BACKUP_FILENAME);
+            if (backup) cache = { ...createEmptyStore(), ...backup };
+        } catch (backupError) {
+            console.error(DEBUG_PREFIX, 'Audio library recovery backup unavailable:', backupError);
+        }
+        // Keep legacy data usable, but never promote it over an unreadable file.
+        if (!cache) cache = migrateFromSettings();
+        darToast.error('Audio library could not be loaded. Saves are blocked to protect your files. Resolve the load error or restore dar_library.json from backup, then reload.', { duration: 0 });
     }
 
     hydrateInMemoryShapes();
     loaded = true;
-
-    // Auto-save listeners — every mutation that fires one of these events
-    // will trigger a debounced file write. No call site changes needed.
     audioEvents.addEventListener('playlistsChanged', markDirty);
-    audioEvents.addEventListener('trackListChanged', markDirty);
+    window.addEventListener('beforeunload', flushOnUnload);
+    window.addEventListener('pagehide', flushOnUnload);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushOnUnload();
+    });
 
-    // Beacon flush on tab close
-    if (!unloadRegistered) {
-        window.addEventListener('beforeunload', flushOnUnload);
-        unloadRegistered = true;
-    }
-
-    // Persist immediately ONLY on first run (after migration), so the file
-    // exists going forward. On subsequent boots we wait for a real mutation.
     if (didMigrate) {
-        try {
-            await saveImmediate();
-        } catch (e) {
-            console.error(DEBUG_PREFIX, 'Initial dar_library save failed (will retry on next mutation):', e);
+        try { await saveImmediate(); }
+        catch (error) {
+            console.error(DEBUG_PREFIX, 'Initial library save failed:', error);
+            darToast.error('Audio library could not be saved. Legacy settings were retained; saving will retry on the next edit.');
         }
     }
-
     return cache;
 }
 
@@ -343,20 +264,14 @@ export function getFolders() {
 }
 
 export function addFolder(folderName, meta = {}) {
+    requireWritable();
     const store = getStore();
+    if (store.folders[folderName]) return;
     store.folders[folderName] = {
         addedAt:      meta.addedAt      || new Date().toISOString(),
         lastSyncedAt: meta.lastSyncedAt || new Date().toISOString(),
     };
     scheduleSave();
-}
-
-export function updateFolderSync(folderName) {
-    const store = getStore();
-    if (store.folders[folderName]) {
-        store.folders[folderName].lastSyncedAt = new Date().toISOString();
-        scheduleSave();
-    }
 }
 
 /**
@@ -367,6 +282,7 @@ export function updateFolderSync(folderName) {
  * Returns the number of track metadata entries removed.
  */
 export function removeFolder(folderName, { keepTrackMetadata = false } = {}) {
+    requireWritable();
     const store = getStore();
     if (!store.folders[folderName]) return 0;
 
@@ -411,20 +327,30 @@ export function getImportedTrackUrls(folderName = null) {
  * `tracks` is an array of { url, originalName, folder, subfolder }.
  * Existing metadata for a URL is preserved (tags, title, etc).
  */
-export function registerImportedTracks(tracks) {
+export function registerImportedTracks(tracks, { notify = true } = {}) {
+    requireWritable();
     const store = getStore();
     let added = 0;
-    for (const { url, originalName, folder, subfolder } of tracks) {
+    let changed = false;
+    for (const { url, originalName, folder, subfolder, nativeUploadPath, kind } of tracks) {
         const existing = store.tracks[url] || {};
+        if (existing.folder === folder && (existing.subfolder || '') === (subfolder || '') &&
+            existing.originalName === originalName && (!nativeUploadPath || existing.nativeUploadPath === nativeUploadPath) &&
+            (!kind || existing.kind === kind)) continue;
         store.tracks[url] = {
+            ...(nativeUploadPath ? { title: originalName.replace(/\.[^.]+$/, ''), nativeUploadPath } : {}),
             ...existing,
+            ...(kind ? { kind } : {}),
             folder,
-            subfolder: subfolder || existing.subfolder || '',
+            subfolder: subfolder ?? existing.subfolder ?? '',
             originalName: originalName || existing.originalName,
         };
         if (!existing.folder) added++;
+        if (store.folders[folder]) store.folders[folder].lastSyncedAt = new Date().toISOString();
+        changed = true;
     }
+    if (!changed) return 0;
     scheduleSave();
-    audioEvents.dispatchEvent(new CustomEvent('trackListChanged'));
+    if (notify) audioEvents.dispatchEvent(new CustomEvent('trackListChanged'));
     return added;
 }

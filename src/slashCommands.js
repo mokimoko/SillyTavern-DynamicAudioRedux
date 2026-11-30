@@ -14,6 +14,8 @@ import {
     EMOTION_TAGS,
     trackLibrary,
     playbackState,
+    getAllTrackPaths,
+    audioEvents,
 } from './state.js';
 import { selectTrack, playTrack, onSkipTrack, onPreviousTrack } from './player.js';
 import { scanTracks } from './scanner.js';
@@ -24,6 +26,7 @@ import {
 } from './miniplayer.js';
 import { migrateMetadata } from './trackList.js';
 import { openAudioModal } from './audioModal.js';
+import { setAmbienceEnabled } from './ambience.js';
 
 export function handleAudioCommand(args, value) {
     // Action commands (no arguments)
@@ -43,6 +46,7 @@ export function handleAudioCommand(args, value) {
             case 'off':
                 extension_settings.audio.enabled = false;
                 $('#audio_bgm')[0].pause();
+                setAmbienceEnabled(false);
                 updateMiniplayerVisibility();
                 saveSettingsDebounced();
                 return 'Audio disabled';
@@ -115,17 +119,16 @@ export function handleAudioCommand(args, value) {
         const trackQuery = value.trim();
         const playlistName = args.playlist;
 
-        const allTracks = [
-            ...trackLibrary.global,
-            ...Object.values(trackLibrary.character).flat()
-        ];
+        const allTracks = getAllTrackPaths();
 
         const matchingTrack = allTracks.find(path => {
             const filename = path.split('/').pop();
             const metadata = trackLibrary.metadata[path] || {};
-            const title = metadata.title || filename;
+            let decodedFilename = filename;
+            try { decodedFilename = decodeURIComponent(filename); } catch { /* Keep malformed filenames searchable. */ }
+            const title = metadata.title || metadata.originalName || decodedFilename;
             return title.toLowerCase().includes(trackQuery.toLowerCase()) ||
-                   filename.toLowerCase().includes(trackQuery.toLowerCase());
+                   decodedFilename.toLowerCase().includes(trackQuery.toLowerCase());
         });
 
         if (!matchingTrack) {
@@ -141,8 +144,10 @@ export function handleAudioCommand(args, value) {
             return `Cannot add tracks to smart playlist: ${playlistName}`;
         }
 
+        playlist.tracks ??= [];
         if (!playlist.tracks.includes(matchingTrack)) {
             playlist.tracks.push(matchingTrack);
+            audioEvents.dispatchEvent(new CustomEvent('playlistsChanged'));
             saveSettingsDebounced();
             const metadata = trackLibrary.metadata[matchingTrack] || {};
             const filename = matchingTrack.split('/').pop();
@@ -328,6 +333,9 @@ export function handleAudioCommand(args, value) {
     }
 
     if (hasChanges) {
+        if (['mode', 'playlist', 'emotion', 'autoswitch'].some(key => key in args)) {
+            audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
+        }
         saveSettingsDebounced();
     }
 

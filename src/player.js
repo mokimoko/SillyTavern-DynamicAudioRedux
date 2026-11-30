@@ -12,212 +12,131 @@ import {
     audioEvents,
     debugLog,
     isQueueActive,
+    getSourceTrackPaths,
+    isAmbientTrack,
 } from './state.js';
+import { darToast } from './ui.js';
 
 export function filterTracksByTags(tags, characterName = null, includeGlobal = true) {
-    if (trackLibrary.global.length === 0 && Object.keys(trackLibrary.character).length === 0) {
-        if (extension_settings.audio.debug_mode) {
-            console.warn(DEBUG_PREFIX, 'filterTracksByTags called but track library is empty!');
-        }
-    }
-
-    let tracks = [];
-
-    if (includeGlobal) {
-        tracks = [...trackLibrary.global];
-    }
-
-    if (characterName && trackLibrary.character[characterName]) {
-        tracks = [...trackLibrary.character[characterName], ...tracks];
-    } else if (!characterName) {
-        Object.values(trackLibrary.character).forEach(charTracks => {
-            tracks = [...charTracks, ...tracks];
-        });
-    }
-
-    // Imported tracks (registered folders under /user/files/) are always
-    // included — they're user-curated. The includeGlobal toggle controls
-    // /assets/bgm tracks specifically.
-    tracks = [...trackLibrary.imported, ...tracks];
-
-    const matches = tracks.filter(path => {
+    return getSourceTrackPaths(characterName, includeGlobal).filter(path => {
         const metadata = trackLibrary.metadata[path];
-        if (!metadata || !metadata.tags) return false;
-        return tags.every(tag => metadata.tags.includes(tag));
+        return metadata?.tags && tags.every(tag => metadata.tags.includes(tag));
     });
-
-    return matches;
 }
 
-export function selectTrack(skipForward = false) {
-    const mode = extension_settings.audio.mode;
-    const context = getContext();
-    const characterName = context.name2;
-
+// Keep the legacy skip argument for callers; every selection honors shuffle.
+export function selectTrack(_skipForward = false, excludedTracks = new Set()) {
+    const settings = extension_settings.audio;
+    const characterName = getContext().name2;
     let candidates = [];
 
-    if (mode === 'instrumental') {
+    if (settings.mode === 'instrumental') {
         const tags = ['instrumental'];
-        const includeGlobal = extension_settings.audio.instrumental_include_global !== false;
-
-        if (extension_settings.audio.emotion_detection) {
-            tags.push(playbackState.currentEmotion);
-        }
+        const includeGlobal = settings.instrumental_include_global !== false;
+        if (settings.emotion_detection) tags.push(playbackState.currentEmotion);
         candidates = filterTracksByTags(tags, characterName, includeGlobal);
-
         if (candidates.length === 0) {
             candidates = filterTracksByTags(['instrumental'], characterName, includeGlobal);
         }
+    } else if (settings.mode === 'songs') {
+        const emotionFilter = settings.songs_emotion_filter;
+        const includeGlobal = settings.songs_include_global !== false;
+        candidates = emotionFilter && emotionFilter !== 'all'
+            ? filterTracksByTags([emotionFilter], characterName, includeGlobal)
+            : getSourceTrackPaths(characterName, includeGlobal);
+    } else if (settings.mode === 'playlist') {
+        const playlist = settings.playlists?.[settings.active_playlist];
+        if (playlist?.type === 'manual') {
+            candidates = playlist.tracks || [];
+        } else if (playlist?.type === 'smart') {
+            const tags = [...(playlist.tags || [])];
+            if (playlist.emotion_mode === 'auto') tags.push(playbackState.currentEmotion);
+            else if (playlist.emotion_mode === 'manual' && playlist.emotion_override) {
+                tags.push(playlist.emotion_override);
+            }
+            candidates = filterTracksByTags(tags, characterName, playlist.include_global !== false);
+        }
+    }
 
-    } else if (mode === 'songs') {
-        const emotionFilter = extension_settings.audio.songs_emotion_filter;
-        const includeGlobal = extension_settings.audio.songs_include_global !== false;
+    candidates = [...new Set(candidates)].filter(path => !isAmbientTrack(path));
+    if (candidates.length === 0) return null;
 
-        if (emotionFilter && emotionFilter !== 'all') {
-            candidates = filterTracksByTags([emotionFilter], characterName, includeGlobal);
-        } else {
-            // Get all songs based on include_global setting
-            if (includeGlobal) {
-                candidates = [...trackLibrary.global];
-                if (characterName && trackLibrary.character[characterName]) {
-                    candidates = [...trackLibrary.character[characterName], ...candidates];
-                }
-            } else {
-                // Only character tracks
-                if (characterName && trackLibrary.character[characterName]) {
-                    candidates = [...trackLibrary.character[characterName]];
-                } else {
-                    candidates = [];
-                }
+    if (settings.shuffle) {
+        const available = candidates.filter(path => !excludedTracks.has(path));
+        const alternatives = available.filter(path => path !== playbackState.currentTrack);
+        const pool = alternatives.length ? alternatives : available;
+        if (!pool.length) return null;
+        return pool[Math.floor(Math.random() * pool.length)];
+    }
+    const currentIndex = candidates.indexOf(playbackState.currentTrack);
+    for (let offset = 1; offset <= candidates.length; offset++) {
+        const path = candidates[(currentIndex + offset) % candidates.length];
+        if (!excludedTracks.has(path)) return path;
+    }
+    return null;
+}
+
+let playRequest = 0;
+const MAX_PLAY_ATTEMPTS = 10;
+
+function nextRecoveryTrack(attempted) {
+    if (isQueueActive()) {
+        while (++playbackState.queueIndex < playbackState.playQueue.length) {
+            const path = playbackState.playQueue[playbackState.queueIndex];
+            if (!attempted.has(path) && !isAmbientTrack(path)) {
+                audioEvents.dispatchEvent(new CustomEvent('queueChanged'));
+                return path;
             }
         }
-    } else if (mode === 'playlist') {
-        const playlistName = extension_settings.audio.active_playlist;
-        const playlist = extension_settings.audio.playlists[playlistName];
-
-        if (playlist) {
-            if (playlist.type === 'manual') {
-                candidates = playlist.tracks || [];
-            } else if (playlist.type === 'smart') {
-                const tags = [...(playlist.tags || [])];
-                const includeGlobal = playlist.include_global !== false;
-
-                if (playlist.emotion_mode === 'auto') {
-                    tags.push(playbackState.currentEmotion);
-                } else if (playlist.emotion_mode === 'manual' && playlist.emotion_override) {
-                    tags.push(playlist.emotion_override);
-                }
-
-                candidates = filterTracksByTags(tags, characterName, includeGlobal);
-            }
-        }
+        clearQueue();
     }
-
-    if (candidates.length === 0) {
-        if (extension_settings.audio.debug_mode) {
-            debugLog('No tracks match current criteria');
-        }
-        return null;
-    }
-
-    // --- Debug: trace candidate list and selection logic ---
-    if (extension_settings.audio.debug_mode) {
-        debugLog(`selectTrack called: skipForward=${skipForward}, shuffle=${extension_settings.audio.shuffle}, candidates=${candidates.length}, currentTrack=${playbackState.currentTrack?.split('/').pop()}`);
-        const currentIdx = candidates.indexOf(playbackState.currentTrack);
-        debugLog(`  currentTrack index in candidates: ${currentIdx}`);
-        // Log first 10 candidates to see ordering + duplicates
-        candidates.slice(0, Math.min(15, candidates.length)).forEach((c, i) => {
-            const marker = (c === playbackState.currentTrack) ? ' ◀ CURRENT' : '';
-            debugLog(`  [${i}] ${c.split('/').pop()}${marker}`);
-        });
-        if (candidates.length > 15) debugLog(`  ... and ${candidates.length - 15} more`);
-    }
-
-    if (skipForward && playbackState.currentTrack) {
-        const currentIndex = candidates.indexOf(playbackState.currentTrack);
-
-        if (currentIndex !== -1) {
-            const nextIndex = (currentIndex + 1) % candidates.length;
-            if (extension_settings.audio.debug_mode) {
-                debugLog(`  → skipForward: index ${currentIndex} → ${nextIndex}, picking: ${candidates[nextIndex]?.split('/').pop()}`);
-            }
-            return candidates[nextIndex];
-        }
-        if (extension_settings.audio.debug_mode) {
-            debugLog(`  → skipForward: currentTrack not in candidates, falling back to [0]: ${candidates[0]?.split('/').pop()}`);
-        }
-        return candidates[0];
-    }
-
-    if (extension_settings.audio.shuffle) {
-        const availableCandidates = candidates.filter(t => t !== playbackState.currentTrack);
-        const finalCandidates = availableCandidates.length > 0 ? availableCandidates : candidates;
-        return finalCandidates[Math.floor(Math.random() * finalCandidates.length)];
-    } else {
-        // Sequential: advance to the track after the current one in the
-        // candidate list (wraps to start when reaching the end).
-        if (playbackState.currentTrack) {
-            const currentIndex = candidates.indexOf(playbackState.currentTrack);
-            if (currentIndex !== -1) {
-                const nextIndex = (currentIndex + 1) % candidates.length;
-                return candidates[nextIndex];
-            }
-        }
-        // Current track not in candidates (mode/filter changed) or nothing
-        // playing yet — start from the beginning.
-        return candidates[0];
-    }
+    return selectTrack(true, attempted);
 }
 
 export async function playTrack(trackPath) {
-    if (!trackPath) return;
-
-    debugLog(`Playing track: ${trackPath}`);
-
-    if (playbackState.currentTrack && playbackState.currentTrack !== trackPath) {
-        playbackState.previousTrack = playbackState.currentTrack;
-    }
-
-    playbackState.currentTrack = trackPath;
-
+    if (!trackPath || isAmbientTrack(trackPath)) return false;
     const audio = $('#audio_bgm')[0];
+    if (!audio) return false;
 
-    // Encode the URL for the <audio> src, but exactly ONCE. Track paths reach
-    // us in two forms: raw (e.g. "assets/bgm/My Song.mp3" from the ST/TT asset
-    // list) and already-percent-encoded (e.g. "/user/files/.../My%20Song.mp3"
-    // for imported folders — those keys are stored encoded in dar_library.json).
-    // Blindly re-encoding the latter produced "%2520" (a re-encoded '%'), which
-    // 404s and, via the catch below, cascades into an infinite retry loop that
-    // manifested as the play/pause flicker on TauriTavern. Decoding first
-    // collapses any existing encoding, so a single encodeURI pass is always
-    // correct for both forms. encodeURI (not encodeURIComponent) preserves '/'.
-    let src;
-    try {
-        src = encodeURI(decodeURI(trackPath));
-    } catch {
-        // decodeURI throws on a malformed %-sequence; fall back to the raw path.
-        src = trackPath;
-    }
-    audio.src = src;
-    audio.volume = extension_settings.audio.bgm_volume * 0.01;
-    audio.loop = extension_settings.audio.loop_single;
+    playbackState.userPaused = false;
+    const request = ++playRequest;
+    const previous = playbackState.currentTrack;
+    const attempted = new Set();
+    while (trackPath && attempted.size < MAX_PLAY_ATTEMPTS) {
+        attempted.add(trackPath);
+        playbackState.currentTrack = trackPath;
+        // Paths can arrive raw or already encoded from folder import.
+        try { audio.src = encodeURI(decodeURI(trackPath)); }
+        catch { audio.src = trackPath; }
+        audio.volume = extension_settings.audio.bgm_volume * 0.01;
+        audio.loop = extension_settings.audio.loop_single;
 
-    try {
-        await audio.play();
-        // Notify miniplayer + modal + track list to refresh
-        audioEvents.dispatchEvent(new CustomEvent('nowPlayingChanged', { detail: { trackPath } }));
-    } catch (error) {
-        console.error(DEBUG_PREFIX, 'Error playing track:', error);
-
-        const nextTrack = selectTrack(true);
-
-        if (nextTrack && nextTrack !== trackPath) {
-            setTimeout(() => playTrack(nextTrack), 100);
-        } else {
-            audio.pause();
-            playbackState.currentTrack = null;
+        try {
+            await audio.play();
+            if (request !== playRequest) return false;
+            if (previous && previous !== trackPath) playbackState.previousTrack = previous;
+            audioEvents.dispatchEvent(new CustomEvent('nowPlayingChanged', { detail: { trackPath } }));
+            return true;
+        } catch (error) {
+            // A newer selection owns the element. Its playback must survive an
+            // older play promise rejecting after the source was changed.
+            if (request !== playRequest) return false;
+            if (error.name === 'AbortError') return false;
+            if (error.name === 'NotAllowedError') {
+                darToast.info('Press Play to allow audio playback.');
+                return false;
+            }
+            console.error(DEBUG_PREFIX, 'Error playing track:', error);
+            if (!extension_settings.audio.enabled || attempted.size >= MAX_PLAY_ATTEMPTS) break;
+            trackPath = nextRecoveryTrack(attempted);
         }
     }
+
+    audio.pause();
+    playbackState.currentTrack = null;
+    audioEvents.dispatchEvent(new CustomEvent('nowPlayingChanged', { detail: { trackPath: null } }));
+    darToast.error('Playback stopped after failed tracks. Choose a track to try again.');
+    return false;
 }
 
 export function formatTime(seconds) {
@@ -237,7 +156,8 @@ export function formatTime(seconds) {
  */
 export function advanceToNextTrack() {
     if (isQueueActive()) {
-        const nextIndex = playbackState.queueIndex + 1;
+        let nextIndex = playbackState.queueIndex + 1;
+        while (nextIndex < playbackState.playQueue.length && isAmbientTrack(playbackState.playQueue[nextIndex])) nextIndex++;
         if (nextIndex < playbackState.playQueue.length) {
             playbackState.queueIndex = nextIndex;
             playTrack(playbackState.playQueue[nextIndex]);
@@ -262,9 +182,13 @@ export function onSkipTrack() {
 
 export function onPreviousTrack() {
     if (isQueueActive() && playbackState.queueIndex > 0) {
-        playbackState.queueIndex--;
-        playTrack(playbackState.playQueue[playbackState.queueIndex]);
-        return;
+        let previous = playbackState.queueIndex - 1;
+        while (previous >= 0 && isAmbientTrack(playbackState.playQueue[previous])) previous--;
+        if (previous >= 0) {
+            playbackState.queueIndex = previous;
+            playTrack(playbackState.playQueue[previous]);
+            return;
+        }
     }
     // Non-queue fallback: swap with previous track
     if (playbackState.previousTrack) {
@@ -283,6 +207,7 @@ export function onPreviousTrack() {
  * @returns {boolean} true if the queue was just initialized (was empty before).
  */
 export function addToQueue(paths) {
+    paths = paths?.filter(path => !isAmbientTrack(path));
     if (!paths || paths.length === 0) return false;
     const wasEmpty = playbackState.playQueue.length === 0;
     playbackState.playQueue.push(...paths);

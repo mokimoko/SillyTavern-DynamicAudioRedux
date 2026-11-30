@@ -3,17 +3,14 @@
  * Dispatches 'tracksScanned' after a successful scan.
  */
 
-import { saveSettingsDebounced } from '../../../../../script.js';
-import { getContext, extension_settings } from '../../../../extensions.js';
+import { getContext } from '../../../../extensions.js';
 
 import {
-    DEBUG_PREFIX,
     trackLibrary,
     playbackState,
     audioEvents,
-    debugLog,
 } from './state.js';
-import { getImportedTrackUrls } from './dataStore.js';
+import { getImportedTrackUrls, markDirty } from './dataStore.js';
 import { getAssetsLibrary, getCharacterBgm } from './hostAdapter.js';
 
 export function cleanFilename(filename) {
@@ -46,71 +43,39 @@ export function cleanFilename(filename) {
     return cleaned;
 }
 
-export async function scanTracks() {
-    debugLog('Scanning for tracks...');
+let scanGeneration = 0;
+let characterGeneration = 0;
 
-    try {
-        // Asset listing goes through the host adapter: HTTP /api/assets/* on
-        // real SillyTavern, invoke('get_assets_library'/'get_character_assets')
-        // on TauriTavern (which doesn't expose those HTTP routes). Both return
-        // the same shape. The adapter never throws — a failure yields empty
-        // lists rather than aborting the whole scan, so imported tracks and the
-        // trackListChanged event below always still run.
-        const globalTracks = await getAssetsLibrary();
-
-        trackLibrary.global = (globalTracks.bgm || []).filter(f => f !== '.placeholder');
-
-        const context = getContext();
-        if (context.name2) {
-            const charTracks = await getCharacterBgm(context.name2);
-            trackLibrary.character[context.name2] = charTracks || [];
-        }
-
-        // Imported tracks live under /user/files/<folder>/. The dataStore
-        // is the source of truth — we don't enumerate the filesystem here,
-        // since ST has no list endpoint for user/files. Whatever the user
-        // registered via folderImport is what we have.
-        trackLibrary.imported = getImportedTrackUrls();
-
-        debugLog(`Found tracks: global=${trackLibrary.global.length}, character=${Object.keys(trackLibrary.character).reduce((sum, k) => sum + trackLibrary.character[k].length, 0)}, imported=${trackLibrary.imported.length}`);
-
-        // Update last known character to prevent duplicate auto-scans
-        playbackState.lastCharacterName = context.name2;
-
-        await loadMetadata();
-
-        // Notify listeners (trackList.js renders, etc.)
-        audioEvents.dispatchEvent(new CustomEvent('tracksScanned'));
-        audioEvents.dispatchEvent(new CustomEvent('trackListChanged'));
-    } catch (error) {
-        console.error(DEBUG_PREFIX, 'Error scanning tracks:', error);
+export async function scanCharacterTracks(name) {
+    const generation = ++characterGeneration;
+    playbackState.lastCharacterName = name;
+    if (name) {
+        const tracks = await getCharacterBgm(name);
+        if (generation !== characterGeneration) return;
+        if (tracks !== null) trackLibrary.character[name] = tracks;
     }
+    audioEvents.dispatchEvent(new CustomEvent('tracksScanned'));
 }
 
-export async function loadMetadata() {
-    // dataStore.initDataStore() has already hydrated trackLibrary.metadata
-    // from user/files/dar_library.json (or migrated it from
-    // extension_settings.audio.track_metadata on first run). Nothing to do
-    // here at scan time — just log what's loaded.
-    debugLog(`Loaded metadata for ${Object.keys(trackLibrary.metadata).length} tracks (via dataStore)`);
+export async function scanTracks() {
+    const generation = ++scanGeneration;
+    const charGeneration = ++characterGeneration;
+    const name = getContext().name2;
+    playbackState.lastCharacterName = name;
+    const [assets, tracks] = await Promise.all([getAssetsLibrary(), getCharacterBgm(name)]);
+    if (generation !== scanGeneration) return;
+    if (assets) {
+        trackLibrary.global = (assets.bgm || []).filter(path => path !== '.placeholder');
+        trackLibrary.ambient = (assets.ambient || []).filter(path => path !== '.placeholder');
+    }
+    if (name && tracks !== null && charGeneration === characterGeneration) {
+        trackLibrary.character[name] = tracks;
+    }
+    trackLibrary.imported = getImportedTrackUrls();
+    audioEvents.dispatchEvent(new CustomEvent('tracksScanned'));
 }
 
 export async function saveMetadata() {
-    debugLog('Saving track metadata...');
-
-    try {
-        // dataStore listens to 'trackListChanged' and schedules a debounced
-        // save to user/files/dar_library.json. The settings copy is kept
-        // briefly as redundancy and will fall out of sync once dataStore
-        // takes over fully — that's fine; file wins on next boot.
-        extension_settings.audio.track_metadata = trackLibrary.metadata;
-        saveSettingsDebounced();
-        debugLog(`Metadata saved successfully: ${Object.keys(trackLibrary.metadata).length} tracks`);
-        // Notify listeners (modal Library tab, dataStore, etc.) so they
-        // refresh / persist after edits/bulk-tag/migration without each
-        // caller having to dispatch separately.
-        audioEvents.dispatchEvent(new CustomEvent('trackListChanged'));
-    } catch (error) {
-        console.error(DEBUG_PREFIX, 'Error saving metadata:', error);
-    }
+    markDirty();
+    audioEvents.dispatchEvent(new CustomEvent('trackListChanged'));
 }

@@ -5,7 +5,7 @@
 
 import { getContext, extension_settings } from '../../../../extensions.js';
 import { generateRaw } from '../../../../../script.js';
-import { trackLibrary, EMOTION_TAGS } from './state.js';
+import { trackLibrary, EMOTION_TAGS, getAllTrackPaths } from './state.js';
 import { saveMetadata } from './scanner.js';
 import { darToast } from './ui.js';
 
@@ -36,11 +36,8 @@ export class AutoTag {
      * Get all untagged tracks
      */
     getUntaggedTracks() {
-        const allTracks = [
-            ...this.trackLibrary.global,
-            ...Object.values(this.trackLibrary.character).flat()
-        ];
-        
+        const allTracks = getAllTrackPaths(this.trackLibrary);
+
         return allTracks.filter(path => {
             const metadata = this.trackLibrary.metadata[path];
             return !metadata || !metadata.tags || metadata.tags.length === 0;
@@ -238,10 +235,10 @@ export class AutoTag {
         taggedTracks.forEach((item, index) => {
             const trackItem = $(`
                 <div class="dar-sub-item" data-index="${index}">
-                    <div style="font-weight: 500; margin-bottom: 6px;">${item.trackName}</div>
+                    <div style="font-weight: 500; margin-bottom: 6px;">${_esc(item.trackName)}</div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <label>Tags:</label>
-                        <input type="text" class="text_pole tag-input" value="${item.tags.join(', ')}" style="flex: 1;" data-index="${index}">
+                        <input type="text" class="text_pole tag-input" value="${_esc(item.tags.join(', '))}" style="flex: 1;" data-index="${index}">
                     </div>
                 </div>
             `);

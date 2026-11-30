@@ -29,6 +29,9 @@ export const defaultSettings = {
     bgm_muted: false,
     ambient_volume: 50,
     ambient_muted: false,
+    ambient_enabled: false,
+    ambient_follow_background: false,
+    ambient_selected: null,
 
     emotion_detection: true,
     instrumental_only: true,
@@ -65,6 +68,7 @@ export const trackLibrary = {
     global: [],      // Tracks from /assets/bgm/
     character: {},   // Tracks from /characters/<name>/bgm/
     imported: [],    // Tracks from /user/files/<folder>/ (registered via folder import)
+    ambient: [],     // Scene loops discovered in /assets/ambient/
     metadata: {},    // Track metadata (tags, titles, etc) — keyed by URL; populated by dataStore
 };
 
@@ -73,18 +77,57 @@ export const trackLibrary = {
  * Centralizes the "give me everything" idiom that several modules used to
  * spell out as [...trackLibrary.global, ...Object.values(character).flat()].
  */
-export function getAllTrackPaths() {
-    return [
-        ...trackLibrary.global,
-        ...Object.values(trackLibrary.character).flat(),
-        ...trackLibrary.imported,
-    ];
+export function getAllTrackPaths(library = trackLibrary) {
+    return getAllAudioPaths(library).filter(path => !isAmbientTrack(path, library));
+}
+
+const ambientLookups = new WeakMap();
+export function isAmbientTrack(path, library = trackLibrary) {
+    if (library.metadata[path]?.kind === 'ambient') return true;
+    const paths = library.ambient;
+    if (!paths?.length) return false;
+    let cached = ambientLookups.get(library);
+    if (!cached || cached.paths !== paths || cached.size !== paths.length) {
+        cached = { paths, size: paths.length, set: new Set(paths) };
+        ambientLookups.set(library, cached);
+    }
+    return cached.set.has(path);
+}
+
+export function getAllAudioPaths(library = trackLibrary) {
+    return [...new Set([
+        ...library.global,
+        ...Object.values(library.character).flat(),
+        ...(library.imported || []),
+        ...(library.ambient || []),
+    ])];
+}
+
+export function getAmbientPaths() {
+    return [...new Set([
+        ...trackLibrary.ambient,
+        ...Object.entries(trackLibrary.metadata).filter(([, meta]) => meta.kind === 'ambient')
+            .map(([path]) => path),
+    ])];
+}
+
+// Imported folders are user-curated and stay available when global BGM is off.
+export function getSourceTrackPaths(characterName = null, includeGlobal = true, library = trackLibrary) {
+    const characterTracks = characterName
+        ? (library.character[characterName] || [])
+        : Object.values(library.character).flat();
+    return [...new Set([
+        ...(library.imported || []),
+        ...characterTracks,
+        ...(includeGlobal ? library.global : []),
+    ])].filter(path => !isAmbientTrack(path, library));
 }
 
 // Playback / selection state — mutated via property access.
 // Using a single object so all modules see the same live values.
 export const playbackState = {
     currentTrack: null,
+    userPaused: false,
     previousTrack: null,
     currentEmotion: 'neutral',
     playQueue: [],

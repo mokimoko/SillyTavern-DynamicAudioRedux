@@ -26,9 +26,10 @@ import {
     registerImportedTracks,
     removeFolder,
     getFolders,
-    updateFolderSync,
+    getStore,
 } from './dataStore.js';
 import {
+    openFolderUploadModal,
     isFolderListAvailable,
     fetchAudioFolders,
     fetchAudioTracks,
@@ -458,7 +459,6 @@ function registerPluginTracks(folderKey, tracks) {
         };
     });
     const added = registerImportedTracks(rows);
-    updateFolderSync(folderKey);
     return { total: rows.length, added };
 }
 
@@ -628,12 +628,16 @@ function renderExistingFolders($container, pluginAvailable = false) {
         $container.innerHTML = '';
         return;
     }
+    const physical = new Set(Object.values(getStore().tracks)
+        .filter(meta => meta.folder && !meta.nativeUploadPath).map(meta => meta.folder));
+    const logical = new Set(Object.values(getStore().tracks)
+        .filter(meta => meta.nativeUploadPath && !physical.has(meta.folder)).map(meta => meta.folder));
     const items = folders.map(name =>
         `<div class="dar-folder-existing-item">
              <i class="fa-solid fa-folder"></i>
              <span class="dar-folder-existing-name">${_esc(name)}</span>
-             <button type="button" class="dar-icon-btn" data-folder-rescan="${_esc(name)}" title="${pluginAvailable ? 'Update — re-scan this folder on the server for new audio' : 'Rescan — pick this folder again to add any new audio files'}">
-                 <i class="fa-solid fa-arrows-rotate"></i>
+             <button type="button" class="dar-icon-btn" data-folder-rescan="${_esc(name)}" title="${logical.has(name) ? 'Upload more tracks to this DAR folder' : pluginAvailable ? 'Update — re-scan this folder on the server for new audio' : 'Rescan — pick this folder again to add any new audio files'}">
+                 <i class="fa-solid ${logical.has(name) ? 'fa-upload' : 'fa-arrows-rotate'}"></i>
              </button>
              <button type="button" class="dar-icon-btn" data-folder-remove="${_esc(name)}" title="Remove this folder from DAR">
                  <i class="fa-solid fa-trash"></i>
@@ -649,7 +653,9 @@ function renderExistingFolders($container, pluginAvailable = false) {
     $container.querySelectorAll('[data-folder-rescan]').forEach(btn => {
         btn.addEventListener('click', () => {
             const name = btn.dataset.folderRescan;
-            if (pluginAvailable) {
+            if (logical.has(name)) {
+                openFolderUploadModal(name);
+            } else if (pluginAvailable) {
                 updateFolderViaPlugin(name, $container);
             } else {
                 rescanFolder(name, $container);

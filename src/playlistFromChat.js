@@ -5,11 +5,12 @@
 
 import { getContext, extension_settings } from '../../../../extensions.js';
 import { chat, saveSettingsDebounced, generateRaw } from '../../../../../script.js';
-import { trackLibrary } from './state.js';
+import { trackLibrary, isAmbientTrack } from './state.js';
 import { updatePlaylistDropdown } from './playlists.js';
 import { playTrack } from './player.js';
 import { updateMiniplayerVisibility } from './miniplayer.js';
 import { darToast } from './ui.js';
+import { escapeHtml } from './text.js';
 
 const DEBUG_PREFIX = '<Audio-PlaylistFromChat>';
 
@@ -54,6 +55,7 @@ export class PlaylistFromChat {
         
         // Imported tracks are always part of the pool (user-curated).
         allTracks = [...(this.trackLibrary.imported || []), ...allTracks];
+        allTracks = allTracks.filter(path => !isAmbientTrack(path, this.trackLibrary));
         
         // Normalize query tags for better matching
         const normalizedQueryTags = tags.map(t => t.toLowerCase().trim());
@@ -249,7 +251,7 @@ export class PlaylistFromChat {
         this.debugLog(`Requesting AI track suggestions (target: ${trackCount})...`);
         
         // Build track list for AI
-        const availableTracks = [];
+        let availableTracks = [];
         
         // Add character tracks
         Object.entries(this.trackLibrary.character || {}).forEach(([char, tracks]) => {
@@ -289,6 +291,7 @@ export class PlaylistFromChat {
             });
         });
         
+        availableTracks = availableTracks.filter(track => !isAmbientTrack(track.path, this.trackLibrary));
         if (availableTracks.length === 0) {
             throw new Error('No tracks available in library');
         }
@@ -554,7 +557,7 @@ Rules:
                 <div style="margin-bottom: 12px;">
                     <label for="playlist_name_input" style="display: block; margin-bottom: 4px;">Playlist Name</label>
                     <div style="display: flex; gap: 4px; align-items: stretch;">
-                        <input type="text" class="text_pole" id="playlist_name_input" value="${analysis.suggestedName}" style="flex: 1; min-width: 0;">
+                        <input type="text" class="text_pole" id="playlist_name_input" value="${escapeHtml(analysis.suggestedName)}" style="flex: 1; min-width: 0;">
                         <button class="menu_button" id="generate_playlist_name_btn" title="Generate name with AI" style="white-space: nowrap; padding: 0 12px;">
                             <i class="fa-solid fa-wand-magic-sparkles"></i>
                         </button>
@@ -564,16 +567,16 @@ Rules:
                 <div style="margin-bottom: 12px;">
                     <label style="display: block; margin-bottom: 4px;">Auto-Detected Context</label>
                     <div class="dar-sub-item">
-                        <div><strong>Character:</strong> ${analysis.characterName || 'None'}</div>
-                        ${analysis.topEmotions.length > 0 ? `<div><strong>Emotions:</strong> ${analysis.topEmotions.join(', ')}</div>` : ''}
-                        ${analysis.detectedThemes.length > 0 ? `<div><strong>Themes:</strong> ${analysis.detectedThemes.join(', ')}</div>` : ''}
+                        <div><strong>Character:</strong> ${escapeHtml(analysis.characterName || 'None')}</div>
+                        ${analysis.topEmotions.length > 0 ? `<div><strong>Emotions:</strong> ${escapeHtml(analysis.topEmotions.join(', '))}</div>` : ''}
+                        ${analysis.detectedThemes.length > 0 ? `<div><strong>Themes:</strong> ${escapeHtml(analysis.detectedThemes.join(', '))}</div>` : ''}
                         <div><strong>Messages analyzed:</strong> ${analysis.messageCount}</div>
                     </div>
                 </div>
                 
                 <div style="margin-bottom: 12px;">
                     <label for="suggested_tags_input" style="display: block; margin-bottom: 4px;">Suggested Tags (comma-separated)</label>
-                    <input type="text" class="text_pole" id="suggested_tags_input" value="${analysis.suggestedTags.join(', ')}">
+                    <input type="text" class="text_pole" id="suggested_tags_input" value="${escapeHtml(analysis.suggestedTags.join(', '))}">
                     <small style="opacity: 0.7; font-size: 11px;">Edit these tags to fine-tune the playlist</small>
                 </div>
                 
@@ -683,7 +686,7 @@ Rules:
                         ${matches.map(path => {
                             const metadata = this.trackLibrary.metadata[path] || {};
                             const filename = path.split('/').pop();
-                            return `<div style="padding: 0.2em 0;">• ${metadata.title || filename}</div>`;
+                            return `<div style="padding: 0.2em 0;">• ${escapeHtml(metadata.title || filename)}</div>`;
                         }).join('')}
                     </div>
                     <div style="margin-top: 0.75em; display: flex; gap: 0.5em;">
@@ -715,12 +718,10 @@ Rules:
                 
                 this.saveSettingsDebounced();
                 
-                // Refresh playlist dispatchers (fires 'playlistsChanged')
-                updatePlaylistDropdown();
-                
                 // Switch to playlist mode and activate this playlist
                 this.extension_settings.audio.mode = 'playlist';
                 this.extension_settings.audio.active_playlist = name;
+                updatePlaylistDropdown();
 
                 // Enable audio if not already
                 if (!this.extension_settings.audio.enabled) {
@@ -774,7 +775,7 @@ Rules:
                     const filename = path.split('/').pop();
                     const displayName = metadata.title || filename;
                     
-                    $tracksList.append(`<div style="padding: 0.25em 0;">• ${displayName}</div>`);
+                    $tracksList.append(`<div style="padding: 0.25em 0;">• ${escapeHtml(displayName)}</div>`);
                 });
                 
                 $suggestionsArea.show();
@@ -803,12 +804,10 @@ Rules:
                     
                     this.saveSettingsDebounced();
                     
-                    // Refresh playlist dispatchers (fires 'playlistsChanged')
-                    updatePlaylistDropdown();
-                    
                     // Switch to playlist mode and activate this playlist
                     this.extension_settings.audio.mode = 'playlist';
                     this.extension_settings.audio.active_playlist = name;
+                    updatePlaylistDropdown();
 
                     // Enable audio if not already
                     if (!this.extension_settings.audio.enabled) {

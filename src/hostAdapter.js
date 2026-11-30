@@ -1,24 +1,3 @@
-// src/hostAdapter.js — dual-target backend adapter for Dynamic Audio Redux.
-//
-// DAR was written for SillyTavern's HTTP API (/api/assets/get,
-// /api/assets/character, and the nebula-loader upload plugin). TauriTavern has
-// no Node backend and does NOT expose those HTTP routes — it exposes the same
-// capabilities as Tauri `invoke` commands instead. This adapter detects the
-// host once and routes asset listing + upload through the right transport.
-//
-// Confirmed against a live TauriTavern probe (2026-08):
-//   • origin is http://tauri.localhost with a real internal HTTP server, so
-//     RELATIVE audio URLs like "assets/bgm/x.ogg" and "/user/files/..." load
-//     fine in <audio> on both hosts — no URL rewriting needed.
-//   • invoke('get_assets_library') -> { ambient, bgm, blip, character, ... }
-//     where bgm is an array of "assets/bgm/<file>" paths (same shape ST's
-//     /api/assets/get returns).
-//   • invoke('get_character_assets', { name }) -> character asset list.
-//   • invoke('upload_user_file', { name, dataBase64 }) writes into user/files/.
-//
-// On real SillyTavern, everything below falls back to the original HTTP paths,
-// so DAR behaves exactly as before there.
-
 import { getRequestHeaders } from '../../../../../script.js';
 
 // ---------------------------------------------------------------------------
@@ -38,7 +17,7 @@ function tauriInvoke() {
 }
 
 function detectHost() {
-    return tauriInvoke() ? 'tauri' : 'server';
+    return tauriInvoke() || window.__TAURITAVERN__ ? 'tauri' : 'server';
 }
 
 let _host = null;
@@ -52,93 +31,47 @@ export function isTauri() { return getHost() === 'tauri'; }
 // Asset listing (replaces /api/assets/get and /api/assets/character)
 // ---------------------------------------------------------------------------
 
-/**
- * Return the global asset library grouped by category ({ bgm, ambient, ... }).
- * server: POST /api/assets/get. tauri: invoke('get_assets_library').
- * Never throws — returns {} on failure so the caller can carry on.
- */
-export async function getAssetsLibrary() {
+// Use the compatible routes first. Older TT builds may need the native listing command.
+async function listAssets(route, command, args) {
     try {
-        if (isTauri()) {
-            const inv = tauriInvoke();
-            const lib = await inv('get_assets_library', {});
-            return lib && typeof lib === 'object' ? lib : {};
-        }
-        const res = await fetch('/api/assets/get', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-        });
-        if (!res.ok) return {};
-        return await res.json();
-    } catch {
-        return {};
+        const response = await fetch(route, { method: 'POST', headers: getRequestHeaders() });
+        if (response.ok) return await response.json();
+    } catch { /* Older TT hosts may not route this request. */ }
+    const invoke = tauriInvoke();
+    if (invoke) {
+        try { return await invoke(command, args); } catch { /* Preserve the last scan. */ }
     }
+    return null;
 }
 
-/**
- * Return the bgm asset list for a specific character.
- * server: POST /api/assets/character?name=&category=bgm.
- * tauri: invoke('get_character_assets', { name, category }).
- * Never throws — returns [] on failure.
- */
+export function getAssetsLibrary() {
+    return listAssets('/api/assets/get', 'get_assets_library', {});
+}
+
 export async function getCharacterBgm(name) {
     if (!name) return [];
-    try {
-        if (isTauri()) {
-            const inv = tauriInvoke();
-            const out = await inv('get_character_assets', { name, category: 'bgm' });
-            return Array.isArray(out) ? out : (out?.bgm ?? []);
+    const result = await listAssets(`/api/assets/character?name=${encodeURIComponent(name)}&category=bgm`,
+        'get_character_assets', { name, category: 'bgm' });
+    return Array.isArray(result) ? result : result?.bgm ?? null;
+}
+
+// Both hosts accept one bare filename under user/files. TT's native command
+// also works on older builds that lack the compatible upload route.
+export async function uploadUserAudio(name, data) {
+    const response = await fetch('/api/files/upload', {
+        method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ name, data }),
+    });
+    let result;
+    if (response.ok) {
+        result = await response.json();
+    } else {
+        const invoke = tauriInvoke();
+        if (!invoke || ![404, 405, 501].includes(response.status)) {
+            throw new Error(`Upload failed (${response.status})`);
         }
-        const res = await fetch(
-            `/api/assets/character?name=${encodeURIComponent(name)}&category=bgm`,
-            { method: 'POST', headers: getRequestHeaders() },
-        );
-        if (!res.ok) return [];
-        return await res.json();
-    } catch {
-        return [];
+        result = await invoke('upload_user_file', { name, dataBase64: data });
     }
-}
-
-// ---------------------------------------------------------------------------
-// Upload (replaces the nebula-loader /audio/upload and /bgm/upload endpoints)
-// ---------------------------------------------------------------------------
-
-/**
- * Is folder/subfolder audio upload available on this host?
- * server: only if the nebula-loader plugin advertises audioUpload (probed by
- *         folderUpload.js). tauri: always — upload_user_file handles subpaths.
- */
-export function uploadAvailableSync() {
-    return isTauri(); // server path keeps its own async plugin probe
-}
-
-/**
- * Upload one file into user/files/ (name may contain '/' for subfolders).
- * tauri only — server uses postAudioBatch to the plugin. Returns a per-file
- * result object shaped like the plugin's results entries.
- */
-export async function tauriUploadUserFile(name, dataBase64) {
-    const inv = tauriInvoke();
-    if (!inv) return { name, ok: false, reason: 'no-invoke' };
-    try {
-        await inv('upload_user_file', { name, dataBase64 });
-        return { name, ok: true };
-    } catch (e) {
-        return { name, ok: false, reason: String(e && e.message || e) };
-    }
-}
-
-/**
- * Upload a batch of { name, data(base64) } files on TauriTavern, returning the
- * same { ok, written, failed, results } shape the nebula plugin returned so
- * folderUpload.js can consume it unchanged.
- */
-export async function tauriUploadBatch(files) {
-    const results = [];
-    for (const f of files) {
-        results.push(await tauriUploadUserFile(f.name, f.data));
-    }
-    const written = results.filter(r => r.ok).length;
-    return { ok: written === results.length, written, failed: results.length - written, results };
+    const path = '/' + String(result?.path || '').replace(/^\/+/, '');
+    if (path !== '/user/files/' + name) throw new Error('Unexpected upload destination');
+    return path;
 }

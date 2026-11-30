@@ -1,34 +1,16 @@
-/*
- * folderUpload.js — Upload audio into user/files/ from within SillyTavern.
- *
- * This is the companion to folderImport.js. Where import *verifies* files the
- * user already placed on disk, upload *sends* files from the user's machine
- * into user/files/<folder>/ via the Nebula Loader server plugin, then registers
- * them with DAR exactly like an import would.
- *
- * Why a plugin and not core's /api/files/upload: core's endpoint rejects any
- * filename containing '/', so it can't create the subfolders DAR organizes
- * audio into. Nebula Loader exposes /api/plugins/nebula-loader/audio/upload,
- * which validates each path segment, creates real subfolders, and writes the
- * bytes — all scoped to the logged-in user's files/ directory.
- *
- * Availability: this whole feature is gated on the plugin being present. The
- * caller (audioModal) probes isAudioUploadAvailable() and only reveals the
- * Upload button when it resolves true, so a user without Nebula Loader never
- * sees a button that can't work.
- */
-
 import { getRequestHeaders } from '../../../../../script.js';
 import {
     addFolder,
     registerImportedTracks,
     getFolders,
+    getStore,
+    isStoreWritable,
 } from './dataStore.js';
 import { buildImportedTrackUrl } from './folderImport.js';
 import { scanTracks } from './scanner.js';
 import { darToast } from './ui.js';
 import { DEBUG_PREFIX, debugLog, debugError } from './state.js';
-import { isTauri, tauriUploadBatch } from './hostAdapter.js';
+import { isTauri, uploadUserAudio } from './hostAdapter.js';
 
 const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus'];
 const AUDIO_RE = new RegExp(`\\.(${AUDIO_EXTENSIONS.join('|')})$`, 'i');
@@ -53,6 +35,7 @@ let _featuresCache = null;
  * a parseable response — even one lacking a given feature — is cached.
  */
 async function probeFeatures() {
+    if (isTauri()) return {};
     if (_featuresCache !== null) return _featuresCache;
     try {
         const r = await fetch(`${NEBULA_BASE}/info`, {
@@ -70,25 +53,8 @@ async function probeFeatures() {
     }
 }
 
-/**
- * True if the plugin advertises the audioUpload feature (imported-folder upload
- * into user/files/). Resolves false when the plugin is absent or the feature
- * is missing, so the caller can keep the button hidden.
- */
-export async function isAudioUploadAvailable() {
-    if (isTauri()) return true; // native upload_user_file handles subfolders
-    const features = await probeFeatures();
-    return Boolean(features?.audioUpload);
-}
-
-/**
- * True if the plugin advertises the bgmUpload feature (flat upload into the
- * global assets/bgm/ folder).
- */
 export async function isBgmUploadAvailable() {
-    if (isTauri()) return true; // native upload_user_file writes into assets/bgm/
-    const features = await probeFeatures();
-    return Boolean(features?.bgmUpload);
+    return Boolean((await probeFeatures())?.bgmUpload);
 }
 
 /**
@@ -236,13 +202,6 @@ function sanitizeFilename(name) {
  * Throws on transport/HTTP error so the caller can surface it.
  */
 async function postAudioBatch(files) {
-    // TauriTavern: no nebula-loader plugin. Write each file via the native
-    // upload_user_file invoke, which accepts a relative path with subfolders
-    // (e.g. "Combat/boss.mp3"). Returns the same { ok, written, failed, results }
-    // shape as the plugin route below, so the caller is unchanged.
-    if (isTauri()) {
-        return tauriUploadBatch(files);
-    }
     const response = await fetch(`${NEBULA_BASE}/audio/upload`, {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -255,6 +214,61 @@ async function postAudioBatch(files) {
     return response.json();
 }
 
+// Limit how much base64 is resident at once. A larger individual track travels alone.
+async function uploadFiles(files, nameFor, send, onWritten, singleFile = false) {
+    const results = [];
+    let batch = [];
+    let bytes = 0;
+    async function flush() {
+        if (!batch.length) return;
+        let entries;
+        try {
+            entries = (await send(batch)).results;
+            if (!Array.isArray(entries)) throw new Error('Missing upload results');
+        } catch (error) {
+            entries = batch.map(({ name }) => ({ name, ok: false, reason: error.message || String(error) }));
+        }
+        const written = entries.filter(entry => entry.ok);
+        if (written.length) onWritten?.(written);
+        results.push(...entries);
+        batch = [];
+        bytes = 0;
+    }
+    for (const file of files) {
+        const name = nameFor(file);
+        if (!name) {
+            results.push({ name: file.name, ok: false, reason: 'Unsupported filename' });
+            continue;
+        }
+        if (batch.length && (singleFile || bytes + file.size > 8 * 1024 * 1024)) await flush();
+        try {
+            batch.push({ name, data: await blobToBase64(file) });
+            bytes += file.size;
+        } catch {
+            results.push({ name, ok: false, reason: 'Could not read file' });
+        }
+    }
+    await flush();
+    return { results };
+}
+
+function nativeAudioSender() {
+    const stored = new Map(Object.entries(getStore().tracks)
+        .filter(([, meta]) => meta.nativeUploadPath)
+        .map(([url, meta]) => [meta.nativeUploadPath, url.split('/').pop()]));
+    return async ([{ name, data }]) => {
+        let filename = stored.get(name);
+        if (!/^dar_[a-f0-9]{32}\.(mp3|wav|ogg|flac|m4a|aac|opus)$/.test(filename || '')) {
+            const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                byte => byte.toString(16).padStart(2, '0')).join('');
+            filename = `dar_${id}.${name.split('.').pop().toLowerCase()}`;
+        }
+        const url = await uploadUserAudio(filename, data);
+        stored.set(name, filename);
+        return { results: [{ name, url, ok: true }] };
+    };
+}
+
 // ============================================================
 // Modal
 // ============================================================
@@ -265,9 +279,11 @@ async function postAudioBatch(files) {
  * folder), upload them via the Nebula plugin, then register + rescan so the
  * tracks appear in the library immediately.
  */
-export function openFolderUploadModal() {
+export async function openFolderUploadModal(selectedFolder = null, { kind } = {}) {
+    if (!isStoreWritable()) { darToast.error('Restore the audio library before uploading tracks.'); return; }
+    const pluginFolders = Boolean((await probeFeatures())?.audioUpload);
     const existing = document.querySelector('.dar-folder-upload-backdrop');
-    if (existing) existing.remove();
+    if (existing) return;
 
     const folders = getFolders();
     const hasFolders = folders.length > 0;
@@ -279,9 +295,9 @@ export function openFolderUploadModal() {
             <h3><i class="fa-solid fa-upload"></i> Upload Audio</h3>
 
             <p class="dar-sub-note">
-                Send audio files from your device straight into
-                <code>user/files/</code> on the server — no need to copy them in
-                by hand first. Files are organized into the folder you choose below.
+                ${pluginFolders
+                    ? 'Nebula Loader writes these files into the folder you choose under <code>user/files/</code>.'
+                    : 'Audio is saved in <code>user/files/</code>. The folder and subfolder you choose organize your tracks inside DAR.'}
             </p>
 
             <div class="dar-upload-dest">
@@ -339,13 +355,17 @@ export function openFolderUploadModal() {
     const $existingRow = q('upload-existing-row');
     const $existingSel = q('upload-existing-select');
     const $subpath     = q('upload-subpath');
+    if (kind === 'ambient') {
+        backdrop.querySelector('h3').innerHTML = '<i class="fa-solid fa-cloud-rain"></i> Upload Ambience';
+        $newName.value = selectedFolder || 'Ambience';
+    }
 
     // Selected File objects (audio only), kept across re-renders.
     let picked = [];
 
     const close = () => backdrop.remove();
     backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) close();
+        if (e.target === backdrop && !$confirm.disabled) close();
     });
     $cancel.addEventListener('click', close);
 
@@ -357,6 +377,13 @@ export function openFolderUploadModal() {
             $newName.disabled = mode !== 'new';
         });
     });
+
+    if (selectedFolder && folders.includes(selectedFolder)) {
+        backdrop.querySelector('input[value="existing"]').checked = true;
+        $existingSel.value = selectedFolder;
+        $existingRow.hidden = false;
+        $newName.disabled = true;
+    }
 
     $browse.addEventListener('click', () => $input.click());
 
@@ -400,17 +427,19 @@ export function openFolderUploadModal() {
     });
 
     $confirm.addEventListener('click', async () => {
-        if (picked.length === 0) return;
+        if ($confirm.disabled || picked.length === 0) return;
 
         // Resolve the destination folder path from the chosen mode.
         const mode = backdrop.querySelector('input[name="dar-upload-dest"]:checked').value;
+        const folderName = value => pluginFolders ? sanitizeFolderPath(value)
+            : value.split('/').map(segment => segment.trim()).filter(Boolean).join('/');
         let folderPath;
         if (mode === 'existing') {
             const base = $existingSel.value || '';
-            const sub = sanitizeFolderPath($subpath.value || '');
+            const sub = folderName($subpath.value || '');
             folderPath = sub ? `${base}/${sub}` : base;
         } else {
-            folderPath = sanitizeFolderPath($newName.value || '');
+            folderPath = folderName($newName.value || '');
         }
 
         if (!folderPath) {
@@ -420,78 +449,45 @@ export function openFolderUploadModal() {
 
         // The registered folder is always the top-level segment, matching how
         // folderImport derives folder/subfolder from a relativePath.
-        const topFolder = folderPath.split('/')[0];
-
-        // Build the upload batch. Each file's name is the destination path plus
-        // the file's own (sanitized) relative path within the selection.
-        const batch = [];
-        const skippedNames = [];
-        for (const file of picked) {
-            const rel = relativeAudioPath(file);
-            if (!rel) { skippedNames.push(file.name); continue; }
-            try {
-                const data = await blobToBase64(file);
-                batch.push({ name: `${folderPath}/${rel}`, data });
-            } catch {
-                skippedNames.push(file.name);
-            }
-        }
-
-        if (batch.length === 0) {
-            darToast.error('Could not read any of the selected files.');
-            return;
-        }
+        const topFolder = mode === 'existing' ? $existingSel.value : folderPath.split('/')[0];
 
         $confirm.disabled = true;
         $browse.disabled = true;
-        $confirm.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Uploading ${batch.length}…`;
-
-        let result;
-        try {
-            result = await postAudioBatch(batch);
-        } catch (e) {
-            debugError('Audio upload failed:', e);
-            darToast.error(e.message || 'Upload failed.');
-            $confirm.disabled = false;
-            $browse.disabled = false;
-            $confirm.innerHTML = `<i class="fa-solid fa-upload"></i> Upload`;
+        $cancel.disabled = true;
+        $confirm.textContent = 'Uploading…';
+        const nativeSend = pluginFolders ? null : nativeAudioSender();
+        const nameFor = file => {
+            const rel = pluginFolders ? relativeAudioPath(file) : file.name;
+            return rel ? folderPath + '/' + rel : '';
+        };
+        let added = 0;
+        const register = written => {
+            addFolder(topFolder);
+            added += registerImportedTracks(written.map(({ name, url }) => {
+                const parts = name.split('/');
+                return {
+                    url: url || buildImportedTrackUrl(name), originalName: parts.at(-1),
+                    folder: topFolder, subfolder: parts.slice(topFolder.split('/').length, -1).join('/'),
+                    nativeUploadPath: url ? name : undefined,
+                    kind,
+                };
+            }), { notify: false });
+        };
+        const result = await uploadFiles(picked, nameFor, nativeSend || postAudioBatch, register, !pluginFolders);
+        const written = result.results.filter(r => r.ok);
+        const failed = result.results.filter(r => !r.ok);
+        if (!written.length) {
+            darToast.error(failed[0]?.reason || 'No audio files were uploaded.');
+            $confirm.disabled = $browse.disabled = $cancel.disabled = false;
+            $confirm.textContent = 'Upload';
             return;
         }
-
-        const written = result?.results?.filter(r => r.ok) || [];
-        const failed = result?.results?.filter(r => !r.ok) || [];
-
-        if (written.length === 0) {
-            const why = failed[0]?.reason ? ` (${failed[0].reason})` : '';
-            darToast.error(`No files were uploaded${why}.`);
-            $confirm.disabled = false;
-            $browse.disabled = false;
-            $confirm.innerHTML = `<i class="fa-solid fa-upload"></i> Upload`;
-            return;
-        }
-
-        // Register the successfully-written files with DAR. The server returns
-        // each file's relative name (the path we sent); derive folder/subfolder
-        // exactly like folderImport does so the library is consistent.
-        addFolder(topFolder);
-        const tracks = written.map(r => {
-            const parts = r.name.split('/');
-            const fileName = parts[parts.length - 1];
-            const subfolder = parts.length > 2 ? parts.slice(1, -1).join('/') : '';
-            return {
-                url: buildImportedTrackUrl(r.name),
-                originalName: fileName,
-                folder: topFolder,
-                subfolder,
-            };
-        });
-        const added = registerImportedTracks(tracks);
         debugLog(`Uploaded ${written.length} file(s) to "${folderPath}" (${added} new in library)`);
 
         const summary = `Uploaded ${written.length} file${written.length === 1 ? '' : 's'} to "${topFolder}"`
             + (added !== written.length ? ` (${added} new)` : '');
-        if (failed.length > 0 || skippedNames.length > 0) {
-            darToast.warn(`${summary}. ${failed.length + skippedNames.length} skipped.`);
+        if (failed.length > 0) {
+            darToast.warn(`${summary}. ${failed.length} skipped.`);
         } else {
             darToast.success(summary);
         }
@@ -517,17 +513,6 @@ export function openFolderUploadModal() {
  * Throws on transport/HTTP error so the caller can surface it.
  */
 async function postBgmBatch(files) {
-    // TauriTavern: write flat into the global bgm library. The plugin wrote to
-    // assets/bgm/; upload_user_file takes a path relative to the user data root,
-    // so we prefix each bare filename with "assets/bgm/". (Verified target on a
-    // live TT before relying on this in production.)
-    if (isTauri()) {
-        const prefixed = files.map(f => ({
-            name: `assets/bgm/${String(f.name).split('/').pop()}`,
-            data: f.data,
-        }));
-        return tauriUploadBatch(prefixed);
-    }
     const response = await fetch(`${NEBULA_BASE}/bgm/upload`, {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -549,7 +534,7 @@ async function postBgmBatch(files) {
  */
 export function openBgmUploadModal() {
     const existing = document.querySelector('.dar-bgm-upload-backdrop');
-    if (existing) existing.remove();
+    if (existing) return;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'dar-sub-backdrop dar-bgm-upload-backdrop';
@@ -598,7 +583,7 @@ export function openBgmUploadModal() {
 
     const close = () => backdrop.remove();
     backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) close();
+        if (e.target === backdrop && !$confirm.disabled) close();
     });
     $cancel.addEventListener('click', close);
 
@@ -644,52 +629,20 @@ export function openBgmUploadModal() {
     });
 
     $confirm.addEventListener('click', async () => {
-        if (picked.length === 0) return;
-
-        // Build the batch: each file uploaded under its own (sanitized) bare
-        // filename. Files whose names sanitize to nothing are skipped.
-        const batch = [];
-        const skippedNames = [];
-        for (const file of picked) {
-            const name = sanitizeFilename(file.name);
-            if (!name) { skippedNames.push(file.name); continue; }
-            try {
-                const data = await blobToBase64(file);
-                batch.push({ name, data });
-            } catch {
-                skippedNames.push(file.name);
-            }
-        }
-
-        if (batch.length === 0) {
-            darToast.error('Could not read any of the selected files.');
-            return;
-        }
+        if ($confirm.disabled || picked.length === 0) return;
 
         $confirm.disabled = true;
         $browse.disabled = true;
-        $confirm.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Uploading ${batch.length}…`;
-
-        let result;
-        try {
-            result = await postBgmBatch(batch);
-        } catch (e) {
-            debugError('BGM upload failed:', e);
-            darToast.error(e.message || 'Upload failed.');
-            $confirm.disabled = false;
-            $browse.disabled = false;
-            $confirm.innerHTML = `<i class="fa-solid fa-upload"></i> Upload`;
-            return;
-        }
-
+        $cancel.disabled = true;
+        $confirm.textContent = 'Uploading…';
+        const result = await uploadFiles(picked, file => sanitizeFilename(file.name), postBgmBatch);
         const written = result?.results?.filter(r => r.ok) || [];
         const failed = result?.results?.filter(r => !r.ok) || [];
 
         if (written.length === 0) {
             const why = failed[0]?.reason ? ` (${failed[0].reason})` : '';
             darToast.error(`No files were uploaded${why}.`);
-            $confirm.disabled = false;
-            $browse.disabled = false;
+            $confirm.disabled = $browse.disabled = $cancel.disabled = false;
             $confirm.innerHTML = `<i class="fa-solid fa-upload"></i> Upload`;
             return;
         }
@@ -697,7 +650,7 @@ export function openBgmUploadModal() {
         debugLog(`Uploaded ${written.length} file(s) to global BGM`);
 
         const summary = `Uploaded ${written.length} file${written.length === 1 ? '' : 's'} to the global library`;
-        const skipTotal = failed.length + skippedNames.length;
+        const skipTotal = failed.length;
         if (skipTotal > 0) {
             darToast.warn(`${summary}. ${skipTotal} skipped.`);
         } else {
