@@ -8,9 +8,11 @@
 import {
     EMOTION_TAGS,
     trackLibrary,
+    getAllAudioPaths,
 } from './state.js';
 import { saveMetadata, cleanFilename } from './scanner.js';
 import { darToast } from './ui.js';
+import { escapeHtml } from './text.js';
 
 // ============================================================================
 // METADATA MIGRATION
@@ -32,15 +34,13 @@ export function fuzzyMatch(str1, str2) {
 
 export function migrateMetadata() {
     // Get all current tracks
-    const currentTracks = [
-        ...trackLibrary.global,
-        ...Object.values(trackLibrary.character).flat()
-    ];
+    const currentTracks = getAllAudioPaths();
 
     // Find orphaned metadata (metadata for tracks that don't exist anymore)
+    const currentPaths = new Set(currentTracks);
     const orphanedMetadata = {};
     Object.keys(trackLibrary.metadata).forEach(path => {
-        if (!currentTracks.includes(path)) {
+        if (!currentPaths.has(path)) {
             orphanedMetadata[path] = trackLibrary.metadata[path];
         }
     });
@@ -114,7 +114,13 @@ export function showMigrationUI(suggestions, orphanedMetadata) {
 
     const list = migrationUI.find('#migration_list');
 
+    const destinations = new Map();
+    for (const { newPath } of suggestions) {
+        destinations.set(newPath, (destinations.get(newPath) || 0) + 1);
+    }
+
     suggestions.forEach((suggestion, index) => {
+        const conflict = destinations.get(suggestion.newPath) > 1;
         const tags = suggestion.metadata.tags || [];
         const title = suggestion.metadata.title || '';
         const confidence = Math.round(suggestion.score * 100);
@@ -122,18 +128,18 @@ export function showMigrationUI(suggestions, orphanedMetadata) {
         const item = $(`
             <div class="dar-sub-item">
                 <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
-                    <input type="checkbox" class="migration-checkbox" data-index="${index}" checked style="cursor: pointer;">
+                    <input type="checkbox" class="migration-checkbox" data-index="${index}" ${conflict ? '' : 'checked'} style="cursor: pointer;">
                     <div style="flex: 1;">
                         <div style="font-size: 12px;">
-                            <span style="color: #ff6b6b;">${suggestion.oldFilename}</span> → <span style="color: #51cf66;">${suggestion.newFilename}</span>
+                            <span style="color: #ff6b6b;">${escapeHtml(suggestion.oldPath || suggestion.oldFilename)}</span> → <span style="color: #51cf66;">${escapeHtml(suggestion.newPath || suggestion.newFilename)}</span>
                         </div>
                         <div style="font-size: 10px; opacity: 0.5; margin-top: 2px;">
-                            Match confidence: ${confidence}%
+                            Match confidence: ${confidence}% ${conflict ? '· Multiple matches for this destination. Select one.' : ''}
                         </div>
                     </div>
                 </div>
-                ${title ? `<div style="font-size: 12px; margin-left: 22px;"><strong>Title:</strong> ${title}</div>` : ''}
-                ${tags.length > 0 ? `<div style="font-size: 12px; margin-left: 22px;"><strong>Tags:</strong> ${tags.join(', ')}</div>` : ''}
+                ${title ? `<div style="font-size: 12px; margin-left: 22px;"><strong>Title:</strong> ${escapeHtml(title)}</div>` : ''}
+                ${tags.length > 0 ? `<div style="font-size: 12px; margin-left: 22px;"><strong>Tags:</strong> ${escapeHtml(tags.join(', '))}</div>` : ''}
             </div>
         `);
 
@@ -144,24 +150,25 @@ export function showMigrationUI(suggestions, orphanedMetadata) {
     $('body').append(backdrop);
 
     $('#migrate_selected').on('click', () => {
-        let migratedCount = 0;
-
-        $('.migration-checkbox:checked').each(function() {
-            const index = $(this).data('index');
-            const suggestion = suggestions[index];
-
-            // Copy metadata to new path
-            trackLibrary.metadata[suggestion.newPath] = { ...suggestion.metadata };
-
-            // Remove old metadata
-            delete trackLibrary.metadata[suggestion.oldPath];
-
-            migratedCount++;
+        const selected = [];
+        migrationUI.find('.migration-checkbox:checked').each(function() {
+            selected.push(suggestions[$(this).data('index')]);
         });
-
-        if (migratedCount > 0) {
+        if (new Set(selected.map(s => s.newPath)).size !== selected.length) {
+            darToast.warn('Choose one source per destination before migrating.');
+            return;
+        }
+        if (selected.some(s => !trackLibrary.metadata[s.oldPath] || trackLibrary.metadata[s.newPath])) {
+            darToast.warn('The library changed. Reopen migration to refresh the matches.');
+            return;
+        }
+        for (const { oldPath, newPath } of selected) {
+            trackLibrary.metadata[newPath] = trackLibrary.metadata[oldPath];
+            delete trackLibrary.metadata[oldPath];
+        }
+        if (selected.length) {
             saveMetadata();
-            darToast.success(`Successfully migrated metadata for ${migratedCount} track(s)!`);
+            darToast.success(`Migrated metadata for ${selected.length} track(s).`);
         }
 
         backdrop.remove();
@@ -211,12 +218,12 @@ export function openTrackEditor(trackPath) {
     const editor = $(`
         <div class="dar-sub-modal">
             <h3>Edit Track</h3>
-            <p style="font-style: italic;">File: ${filename}</p>
+            <p style="font-style: italic;">File: ${escapeHtml(filename)}</p>
 
             <div style="margin-bottom: 12px;">
                 <label for="track_title" style="display: block; margin-bottom: 4px;">Display Name</label>
                 <div style="display: flex; gap: 6px;">
-                    <input type="text" class="text_pole" id="track_title" value="${metadata.title || ''}" placeholder="Custom display name (leave empty to use filename)" style="flex: 1;">
+                    <input type="text" class="text_pole" id="track_title" value="${escapeHtml(metadata.title || '')}" placeholder="Custom display name (leave empty to use filename)" style="flex: 1;">
                     <button class="menu_button menu_button_icon" id="clean_filename" title="Auto-clean filename">
                         <i class="fa-solid fa-wand-magic-sparkles"></i>
                     </button>
@@ -250,7 +257,7 @@ export function openTrackEditor(trackPath) {
 
             <div style="margin-bottom: 12px;">
                 <label for="track_tags" style="display: block; margin-bottom: 4px;">Other Tags (comma-separated)</label>
-                <input type="text" class="text_pole" id="track_tags" value="${otherTags.join(', ')}" placeholder="e.g. action, ambient, battle, romance">
+                <input type="text" class="text_pole" id="track_tags" value="${escapeHtml(otherTags.join(', '))}" placeholder="e.g. action, ambient, battle, romance">
                 <small style="opacity: 0.7; font-size: 11px;">For non-emotion descriptors</small>
             </div>
 

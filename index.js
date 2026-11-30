@@ -18,6 +18,7 @@ import {
     COMMAND_NAME,
     defaultSettings,
     trackLibrary,
+    getAllTrackPaths,
     playbackState,
     debugLog,
 } from './src/state.js';
@@ -33,9 +34,11 @@ import {
     updateMiniplayerVisibility,
     updateMiniplayerProgress,
 } from './src/miniplayer.js';
-import { updatePlaylistDropdown } from './src/playlists.js';
 import { handleAudioCommand } from './src/slashCommands.js';
 import { openAudioModal } from './src/audioModal.js';
+import { initAmbience } from './src/ambience.js';
+import { initAmbientScene } from './src/ambienceScene.js';
+import { handleAmbientCommand } from './src/ambienceCommands.js';
 
 // ============================================
 // SETTINGS LIFECYCLE
@@ -82,10 +85,11 @@ jQuery(async () => {
     // the user may add).
     $('#audio_settings').remove();
     $('#extensions_settings').append(
-        '<div id="audio_settings" style="display:none;"><audio id="audio_bgm"></audio></div>'
+        '<div id="audio_settings" style="display:none;"><audio id="audio_bgm"></audio><audio id="dar_ambient" preload="none" loop></audio></div>'
     );
 
     loadSettings();
+    initAmbience(document.getElementById('dar_ambient'));
 
     // Hydrate the persistent library/playlists store from
     // user/files/dar_library.json. Must run BEFORE scanTracks so
@@ -116,11 +120,9 @@ jQuery(async () => {
     playbackState.lastCharacterName = context.name2;
 
     await scanTracks();
+    initAmbientScene();
 
-    updatePlaylistDropdown();
-
-    const totalTracks = trackLibrary.global.length +
-        Object.values(trackLibrary.character).reduce((sum, tracks) => sum + tracks.length, 0);
+    const totalTracks = getAllTrackPaths().length;
     const totalMetadata = Object.keys(trackLibrary.metadata).length;
 
     debugLog(`Loaded ${totalTracks} tracks with ${totalMetadata} tagged`);
@@ -178,6 +180,9 @@ jQuery(async () => {
         true,
         true
     );
+
+    registerSlashCommand('d-ambient', handleAmbientCommand, [],
+        '<div><strong>/d-ambient</strong> — Scene ambience. Use on, off, auto, manual, library, status, or a sound name. Set volume with <code>/d-ambient volume=30</code>.</div>', true, true);
 
     debugLog('Dynamic Audio Redux loaded successfully');
 });

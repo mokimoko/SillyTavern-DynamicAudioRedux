@@ -2,8 +2,8 @@
  * src/audioModal.js — unified tabbed audio modal.
  *
  * The single user-facing UI for the extension: a tabbed modal with a live
- * now-playing strip across the top and four tabs (Playback, Library,
- * Playlists, Preferences).
+ * now-playing strip across the top and five tabs: Now Playing, Library,
+ * Sounds, Playlists, and Settings.
  *
  * Now-playing strip:
  *   - Title/progress/time driven by the <audio> element + playbackState
@@ -12,7 +12,7 @@
  *   - Click-to-seek on the progress bar
  *   - Play/pause icon auto-syncs via audio 'play'/'pause' events
  *
- * Playback tab:
+ * Settings — Playback section:
  *   - Mode select (instrumental/songs/playlist) + reselect-on-change
  *   - Auto-switch on emotion toggle
  *   - Include global toggle (rebinds to mode-specific setting; disabled in playlist mode)
@@ -40,6 +40,9 @@ import {
     audioEvents,
     EMOTION_TAGS,
     isQueueActive,
+    getSourceTrackPaths,
+    getAllTrackPaths,
+    isAmbientTrack,
 } from './state.js';
 import {
     onPreviousTrack,
@@ -69,18 +72,20 @@ import {
 import { darToast, darConfirm, showVolumePopup, hideVolumePopup } from './ui.js';
 import { openAutoTagModal, autoTagSingle } from './autoTag.js';
 import { openFolderImportModal } from './folderImport.js';
-import { openFolderUploadModal, openBgmUploadModal, isAudioUploadAvailable, isBgmUploadAvailable } from './folderUpload.js';
+import { openFolderUploadModal, openBgmUploadModal, isBgmUploadAvailable } from './folderUpload.js';
 import { openPlaylistFromChatModal } from './playlistFromChat.js';
 import { makeModalDraggable } from './draggableModal.js';
+import { ambiencePanel, wireAmbienceTab } from './ambienceUI.js';
 
 const MODAL_ID = 'dar-audio-modal-backdrop';
-const VALID_TABS = ['nowplaying', 'playback', 'library', 'playlists', 'preferences'];
+const VALID_TABS = ['nowplaying', 'library', 'sounds', 'playlists', 'settings'];
 const DEFAULT_TAB = 'nowplaying';
 
 let modalRoot = null;      // the .dar-modal-backdrop element (full overlay)
 let modalShell = null;     // the inner .dar-modal element
 let draggableModal = null;
 let activeTab = DEFAULT_TAB;
+let ambienceTab = null;
 
 function buildModal() {
     const html = `
@@ -111,23 +116,24 @@ function buildModal() {
                 <!-- Tabs -->
                 <div class="dar-tabs">
                     <button class="dar-tab" data-tab="nowplaying"  type="button">Now Playing</button>
-                    <button class="dar-tab" data-tab="playback"    type="button">Playback</button>
                     <button class="dar-tab" data-tab="library"     type="button">Library</button>
+                    <button class="dar-tab" data-tab="sounds"      type="button">Sounds</button>
                     <button class="dar-tab" data-tab="playlists"   type="button">Playlists</button>
-                    <button class="dar-tab" data-tab="preferences" type="button">Preferences</button>
+                    <button class="dar-tab" data-tab="settings"    type="button">Settings</button>
                     <div class="dar-tabs-spacer"></div>
                     <div class="dar-tab-meta" data-dar="tab-meta">— tracks</div>
                 </div>
 
                 <!-- Tab content (placeholders; populated in later steps) -->
                 <div class="dar-tab-content">
+                    <div class="dar-tab-panel" data-panel="sounds">${ambiencePanel}</div>
                     <div class="dar-tab-panel" data-panel="nowplaying">
                         <div class="dar-npt-header" data-dar="npt-header"></div>
                         <div class="dar-npt-list" data-dar="npt-list"></div>
                     </div>
-                    <div class="dar-tab-panel" data-panel="playback">
+                    <div class="dar-tab-panel" data-panel="settings">
                         <div class="dar-section">
-                            <div class="dar-section-title">Mode</div>
+                            <div class="dar-section-title">Playback</div>
                             <div class="dar-field">
                                 <div class="dar-field-label">
                                     <div class="dar-field-name">Playback Mode</div>
@@ -153,10 +159,6 @@ function buildModal() {
                                 </div>
                                 <div class="dar-toggle" data-dar="pb-include-global" role="switch" tabindex="0"></div>
                             </div>
-                        </div>
-
-                        <div class="dar-section">
-                            <div class="dar-section-title">Behavior</div>
                             <div class="dar-field">
                                 <div class="dar-field-label">
                                     <div class="dar-field-name">Shuffle</div>
@@ -180,6 +182,48 @@ function buildModal() {
                                     <option value="all">All Emotions</option>
                                     <!-- emotion options inserted at build time from EMOTION_TAGS -->
                                 </select>
+                            </div>
+                        </div>
+                        <div class="dar-section">
+                            <div class="dar-section-title">Miniplayer</div>
+                            <div class="dar-field">
+                                <div class="dar-field-label">
+                                    <div class="dar-field-name">Enable Miniplayer</div>
+                                    <div class="dar-field-hint">Show the floating player widget</div>
+                                </div>
+                                <div class="dar-toggle" data-dar="prefs-mp-enabled" role="switch" tabindex="0"></div>
+                            </div>
+                            <div class="dar-field">
+                                <div class="dar-field-label">
+                                    <div class="dar-field-name">Reset position</div>
+                                    <div class="dar-field-hint">Move miniplayer back to default location</div>
+                                </div>
+                                <button class="dar-text-btn" data-dar="prefs-mp-reset" type="button"><i class="fa-solid fa-arrow-rotate-left"></i> Reset</button>
+                            </div>
+                            <div class="dar-field">
+                                <div class="dar-field-label">
+                                    <div class="dar-field-name">Snap to edges</div>
+                                    <div class="dar-field-hint">Magnetic snap when dragging near edges</div>
+                                </div>
+                                <div class="dar-toggle" data-dar="prefs-mp-snap" role="switch" tabindex="0"></div>
+                            </div>
+                        </div>
+
+                        <div class="dar-section">
+                            <div class="dar-section-title">Advanced</div>
+                            <div class="dar-field">
+                                <div class="dar-field-label">
+                                    <div class="dar-field-name">Debug mode</div>
+                                    <div class="dar-field-hint">Verbose logging in browser console</div>
+                                </div>
+                                <div class="dar-toggle" data-dar="prefs-debug" role="switch" tabindex="0"></div>
+                            </div>
+                            <div class="dar-field">
+                                <div class="dar-field-label">
+                                    <div class="dar-field-name">Migrate metadata</div>
+                                    <div class="dar-field-hint">Rebuild metadata index after file renames</div>
+                                </div>
+                                <button class="dar-text-btn" data-dar="prefs-migrate" type="button"><i class="fa-solid fa-database"></i> Run</button>
                             </div>
                         </div>
                     </div>
@@ -228,50 +272,6 @@ function buildModal() {
                         </div>
                         <div class="dar-playlist-grid" data-dar="pl-grid">
                             <!-- rendered by renderPlaylists() -->
-                        </div>
-                    </div>
-                    <div class="dar-tab-panel" data-panel="preferences">
-                        <div class="dar-section">
-                            <div class="dar-section-title">Miniplayer</div>
-                            <div class="dar-field">
-                                <div class="dar-field-label">
-                                    <div class="dar-field-name">Enable Miniplayer</div>
-                                    <div class="dar-field-hint">Show the floating player widget</div>
-                                </div>
-                                <div class="dar-toggle" data-dar="prefs-mp-enabled" role="switch" tabindex="0"></div>
-                            </div>
-                            <div class="dar-field">
-                                <div class="dar-field-label">
-                                    <div class="dar-field-name">Reset position</div>
-                                    <div class="dar-field-hint">Move miniplayer back to default location</div>
-                                </div>
-                                <button class="dar-text-btn" data-dar="prefs-mp-reset" type="button"><i class="fa-solid fa-arrow-rotate-left"></i> Reset</button>
-                            </div>
-                            <div class="dar-field">
-                                <div class="dar-field-label">
-                                    <div class="dar-field-name">Snap to edges</div>
-                                    <div class="dar-field-hint">Magnetic snap when dragging near edges</div>
-                                </div>
-                                <div class="dar-toggle" data-dar="prefs-mp-snap" role="switch" tabindex="0"></div>
-                            </div>
-                        </div>
-
-                        <div class="dar-section">
-                            <div class="dar-section-title">Advanced</div>
-                            <div class="dar-field">
-                                <div class="dar-field-label">
-                                    <div class="dar-field-name">Debug mode</div>
-                                    <div class="dar-field-hint">Verbose logging in browser console</div>
-                                </div>
-                                <div class="dar-toggle" data-dar="prefs-debug" role="switch" tabindex="0"></div>
-                            </div>
-                            <div class="dar-field">
-                                <div class="dar-field-label">
-                                    <div class="dar-field-name">Migrate metadata</div>
-                                    <div class="dar-field-hint">Rebuild metadata index after file renames</div>
-                                </div>
-                                <button class="dar-text-btn" data-dar="prefs-migrate" type="button"><i class="fa-solid fa-database"></i> Run</button>
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -324,6 +324,7 @@ function buildModal() {
     wireLibraryTab();
     wirePlaylistsTab();
     wirePreferencesTab();
+    ambienceTab = wireAmbienceTab(modalRoot.querySelector('[data-panel="sounds"]'), () => tabVisible('sounds'));
 }
 
 // ----------------------------------------------------------------------
@@ -369,14 +370,17 @@ function wireNowPlaying() {
         const audio = $('#audio_bgm')[0];
         if (!audio) return;
         if (!playbackState.currentTrack) {
+            ensureAudioEnabled();
             // Nothing loaded — pick a track and play it
             const track = selectTrack();
             if (track) playTrack(track);
             return;
         }
         if (audio.paused) {
-            audio.play().catch(() => {});
+            playbackState.userPaused = false;
+            audio.play().catch(() => { if (audio.paused) playbackState.userPaused = true; });
         } else {
+            playbackState.userPaused = true;
             audio.pause();
         }
     });
@@ -481,6 +485,7 @@ function refreshNowPlaying() {
  * Called on audio timeupdate — drives progress fill + time labels.
  */
 function onTimeUpdate() {
+    if (!modalRoot || modalRoot.style.display === 'none') return;
     const audio = $('#audio_bgm')[0];
     if (!audio || !audio.duration || !isFinite(audio.duration)) return;
 
@@ -576,7 +581,6 @@ function wireNowPlayingTab() {
         const btn = e.target.closest('[data-dar="npt-clear-queue"]');
         if (btn) {
             clearQueue();
-            renderNowPlaying();
         }
     });
 
@@ -592,7 +596,6 @@ function wireNowPlayingTab() {
         if (removeBtn) {
             e.stopPropagation();
             removeFromQueue(index);
-            renderNowPlaying();
             return;
         }
 
@@ -608,7 +611,8 @@ function wireNowPlayingTab() {
 
     // Reactive re-render
     audioEvents.addEventListener('queueChanged',      renderNowPlaying);
-    audioEvents.addEventListener('nowPlayingChanged',  renderNowPlaying);
+    audioEvents.addEventListener('nowPlayingChanged', refreshPlayingRows);
+    audioEvents.addEventListener('emotionChanged', renderNowPlaying);
     audioEvents.addEventListener('modeChanged',        renderNowPlaying);
     audioEvents.addEventListener('playlistsChanged',   renderNowPlaying);
     audioEvents.addEventListener('tracksScanned',      renderNowPlaying);
@@ -634,7 +638,7 @@ function resolveCurrentContext() {
 
         let tracks;
         if (playlist.type === 'manual') {
-            tracks = playlist.tracks || [];
+            tracks = (playlist.tracks || []).filter(path => !isAmbientTrack(path));
         } else {
             const tags = [...(playlist.tags || [])];
             const includeGlobal = playlist.include_global !== false;
@@ -666,16 +670,7 @@ function resolveCurrentContext() {
     if (emotionFilter && emotionFilter !== 'all') {
         tracks = filterTracksByTags([emotionFilter], characterName, includeGlobal);
     } else {
-        tracks = [];
-        if (includeGlobal) {
-            tracks = [...trackLibrary.global];
-            if (characterName && trackLibrary.character[characterName]) {
-                tracks = [...trackLibrary.character[characterName], ...tracks];
-            }
-        } else if (characterName && trackLibrary.character[characterName]) {
-            tracks = [...trackLibrary.character[characterName]];
-        }
-        tracks = [...trackLibrary.imported, ...tracks];
+        tracks = getSourceTrackPaths(characterName, includeGlobal);
     }
 
     const filterLabel = emotionFilter && emotionFilter !== 'all'
@@ -692,7 +687,7 @@ function resolveCurrentContext() {
  *   - Nothing → helpful empty state
  */
 function renderNowPlaying() {
-    if (!$nptHeader || !$nptList) return;
+    if (!$nptList || !tabVisible('nowplaying')) return;
 
     const qActive = isQueueActive();
     let tracks, headerHtml, showRemove;
@@ -740,6 +735,12 @@ function renderNowPlaying() {
     }
 
     // Build track rows
+    const sources = new Map();
+    for (const [char, paths] of Object.entries(trackLibrary.character)) {
+        for (const path of paths) sources.set(path, char);
+    }
+    for (const path of trackLibrary.imported) sources.set(path, 'imported');
+    for (const path of trackLibrary.global) sources.set(path, 'global');
     const rowsHtml = tracks.map((path, index) => {
         const meta = trackLibrary.metadata[path] || {};
         const filename = path.split('/').pop();
@@ -753,16 +754,7 @@ function renderNowPlaying() {
             : `<span class="dar-npt-pos-num">${index + 1}</span>`;
 
         // Source hint
-        const isGlobal = (trackLibrary.global || []).includes(path);
-        const isImported = (trackLibrary.imported || []).includes(path);
-        let sourceHint = '';
-        if (isGlobal) sourceHint = 'global';
-        else if (isImported) sourceHint = 'imported';
-        else {
-            for (const [char, charTracks] of Object.entries(trackLibrary.character || {})) {
-                if (charTracks.includes(path)) { sourceHint = char; break; }
-            }
-        }
+        const sourceHint = sources.get(path) || '';
 
         // Tag chips — show everything (instrumental + emotions + custom).
         // NP tab has no other tag context, so the full set is most useful.
@@ -802,7 +794,7 @@ function renderNowPlaying() {
 }
 
 // ----------------------------------------------------------------------
-// Playback Tab
+// Settings — Playback section
 // ----------------------------------------------------------------------
 
 // Cached refs
@@ -816,7 +808,7 @@ let $pbCooldown = null;
 let $pbEmotionFilter = null;
 
 /**
- * Wire the Playback tab — populates emotion options, caches refs,
+ * Wire the Playback section — populates emotion options, caches refs,
  * binds change handlers (mode/emotion-detection/shuffle/cooldown/etc.),
  * and syncs UI to current settings.
  * Called once at the end of buildModal().
@@ -863,6 +855,7 @@ function wirePlaybackTab() {
         const newVal = !extension_settings.audio.emotion_detection;
         extension_settings.audio.emotion_detection = newVal;
         $pbEmotionDetection.classList.toggle('on', newVal);
+        audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
         saveSettingsDebounced();
     });
 
@@ -874,6 +867,7 @@ function wirePlaybackTab() {
         const settingKey = mode === 'songs' ? 'songs_include_global' : 'instrumental_include_global';
         const newVal = extension_settings.audio[settingKey] === false;
         extension_settings.audio[settingKey] = newVal;
+        audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
         $pbIncludeGlobal.classList.toggle('on', newVal);
         // Reselect if playing in matching mode
         if (extension_settings.audio.enabled) {
@@ -901,6 +895,7 @@ function wirePlaybackTab() {
     // Emotion filter (select)
     $pbEmotionFilter.addEventListener('change', () => {
         extension_settings.audio.songs_emotion_filter = $pbEmotionFilter.value;
+        audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
         // Reselect if playing in songs mode
         if (extension_settings.audio.enabled && extension_settings.audio.mode === 'songs') {
             const track = selectTrack();
@@ -914,7 +909,7 @@ function wirePlaybackTab() {
 }
 
 /**
- * Sync all Playback tab controls to current extension_settings.audio values.
+ * Sync all Playback section controls to current extension_settings.audio values.
  * Called on build + every openAudioModal() so changes made via slash
  * commands or other code paths are reflected when the modal next opens.
  */
@@ -1028,16 +1023,12 @@ function wireLibraryTab() {
         openFolderImportModal();
     });
 
-    // Upload — opens the upload modal. The button is hidden by default and only
-    // revealed if the Nebula Loader plugin is installed and advertises the
-    // audioUpload feature (probed once, asynchronously, below).
+    // Both hosts support file uploads. Nebula optionally provides physical subfolders.
     const $libUpload = q('lib-upload');
     $libUpload.addEventListener('click', () => {
         openFolderUploadModal();
     });
-    isAudioUploadAvailable().then(available => {
-        if (available) $libUpload.hidden = false;
-    }).catch(() => { /* stay hidden on probe failure */ });
+    $libUpload.hidden = false;
 
     // Filter buttons — delegation handles both groups
     $libFilters.addEventListener('click', (e) => {
@@ -1156,9 +1147,11 @@ function wireLibraryTab() {
     });
 
     // Reactive re-render on library/playback changes
+    audioEvents.addEventListener('tracksScanned', refreshLibraryCount);
+    audioEvents.addEventListener('trackListChanged', refreshLibraryCount);
     audioEvents.addEventListener('tracksScanned',    renderLibrary);
     audioEvents.addEventListener('trackListChanged', renderLibrary);
-    audioEvents.addEventListener('nowPlayingChanged', renderLibrary);
+
 
     // Initial render
     renderLibrary();
@@ -1169,7 +1162,7 @@ function wireLibraryTab() {
  * Also updates the tab meta text ("X tracks · Y tagged").
  */
 function renderLibrary() {
-    if (!$libList) return;
+    if (!$libList || !tabVisible('library')) return;
 
     // Flatten character + global + imported tracks into one list with source metadata.
     // For imported tracks, the per-track `folder` field (set by registerImportedTracks)
@@ -1187,20 +1180,10 @@ function renderLibrary() {
         allTracks.push({ path: t, source: folder, isGlobal: false, isImported: true, folder });
     });
 
-    // Compute tab-meta counts before filtering (totals across whole library)
-    const taggedCount = allTracks.reduce((n, { path }) => {
-        const tags = (trackLibrary.metadata[path] || {}).tags || [];
-        return tags.length > 0 ? n + 1 : n;
-    }, 0);
-    if ($tabMeta) {
-        $tabMeta.textContent = allTracks.length === 0
-            ? '— tracks'
-            : `${allTracks.length} tracks · ${taggedCount} tagged`;
-    }
-
     // Apply filters + search
     const sq = libSearchQuery;
     const filtered = allTracks.filter(({ path, isGlobal, isImported }) => {
+        if (isAmbientTrack(path)) return false;
         if (libSourceFilter === 'global'    && !isGlobal) return false;
         if (libSourceFilter === 'character' && (isGlobal || isImported)) return false;
         if (libSourceFilter === 'imported'  && !isImported) return false;
@@ -1452,10 +1435,9 @@ function openBulkTagEditor() {
             trackLibrary.metadata[path] = { ...meta, tags: Array.from(merged) };
         });
 
-        saveMetadata();  // fires 'trackListChanged' → renderLibrary
         playbackState.selectedTracks.clear();
         playbackState.lastSelectedIndex = -1;
-        renderLibrary();
+        saveMetadata();
         close();
         darToast.success(`Tagged ${paths.length} track${paths.length === 1 ? '' : 's'}`);
     });
@@ -1569,6 +1551,7 @@ function wirePlaylistsTab() {
         extension_settings.audio.active_playlist = isActive ? null : name;
 
         saveSettingsDebounced();
+        audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
 
         // If in playlist mode and audio enabled, immediately play from new active playlist
         if (
@@ -1599,7 +1582,7 @@ function wirePlaylistsTab() {
  * Cards with a cover image use it as a CSS background.
  */
 function renderPlaylists() {
-    if (!$plGrid) return;
+    if (!$plGrid || !tabVisible('playlists')) return;
 
     const playlists = extension_settings.audio.playlists || {};
     const activeName = extension_settings.audio.active_playlist || null;
@@ -1673,7 +1656,7 @@ function renderPlaylists() {
 }
 
 // ----------------------------------------------------------------------
-// Preferences Tab
+// Settings — Miniplayer and Advanced sections
 // ----------------------------------------------------------------------
 
 // Cached refs
@@ -1684,10 +1667,10 @@ let $prefsDebug     = null;
 let $prefsMigrate   = null;
 
 /**
- * Wire the Preferences tab — miniplayer + advanced settings.
+ * Wire the Miniplayer and Advanced sections.
  * Called once at the end of buildModal().
  *
- * Refreshes from `extension_settings` whenever the modal is opened (via
+ * Refreshes from `extension_settings` whenever Settings is opened (via
  * `refreshPreferencesTab()`) so changes made by slash commands or other
  * code paths are reflected when the user next opens the modal.
  */
@@ -1751,9 +1734,8 @@ function wirePreferencesTab() {
 }
 
 /**
- * Sync all Preferences tab controls to current extension_settings.audio values.
- * Called on build + every openAudioModal() so changes made via the old
- * drawer or slash commands are reflected when the modal next opens.
+ * Sync Miniplayer and Advanced controls to current extension_settings.audio values.
+ * Called on build and whenever Settings opens so slash-command changes are reflected.
  */
 function refreshPreferencesTab() {
     if (!$prefsMpEnabled) return;
@@ -1780,11 +1762,9 @@ export function openAudioModal() {
     syncPlayPauseIcon();
     syncLoopButton();
     syncVolumeIcon();
-    refreshPlaybackTab();
-    renderNowPlaying();
-    renderLibrary();
-    renderPlaylists();
-    refreshPreferencesTab();
+    switchTab(activeTab);
+    refreshLibraryCount();
+    onTimeUpdate();
     debugLog('Audio modal opened');
 }
 
@@ -1797,13 +1777,41 @@ export function closeAudioModal() {
     debugLog('Audio modal closed');
 }
 
-/**
- * Switch to a named tab. Silently ignored for unknown tab names.
- *
- * @param {('playback'|'library'|'playlists'|'preferences')} tabName
- */
+function tabVisible(tab) {
+    return modalRoot && modalRoot.style.display !== 'none' && activeTab === tab;
+}
+
+function refreshLibraryCount() {
+    if (!$tabMeta || modalRoot.style.display === 'none') return;
+    const paths = getAllTrackPaths();
+    const tagged = paths.reduce((count, path) => count + (trackLibrary.metadata[path]?.tags?.length ? 1 : 0), 0);
+    $tabMeta.textContent = paths.length ? `${paths.length} tracks · ${tagged} tagged` : '— tracks';
+}
+
+function refreshPlayingRows() {
+    const library = tabVisible('library');
+    const list = library ? $libList : tabVisible('nowplaying') ? $nptList : null;
+    if (!list) return;
+    const path = playbackState.currentTrack;
+    const queue = !library && isQueueActive();
+    const selectors = ['.current'];
+    if (path) selectors.push(`[data-path="${CSS.escape(path)}"]`);
+    if (queue) selectors.push(`[data-index="${playbackState.queueIndex}"]`);
+    for (const row of list.querySelectorAll(selectors.join(','))) {
+        const active = row.dataset.path === path || (queue && Number(row.dataset.index) === playbackState.queueIndex);
+        if (active === row.classList.contains('current')) continue;
+        row.classList.toggle('current', active);
+        const icon = row.querySelector(library ? '.dar-track-icon' : '.dar-npt-pos');
+        if (active) icon.innerHTML = '<span class="dar-eq"><span></span><span></span><span></span><span></span></span>';
+        else if (library) icon.innerHTML = '<i class="fa-solid fa-music"></i>';
+        else icon.innerHTML = `<span class="dar-npt-pos-num">${Number(row.dataset.index) + 1}</span>`;
+        if (active && !library) row.scrollIntoView({ block: 'nearest' });
+    }
+}
+
 export function switchTab(tabName) {
     if (!modalRoot) return;
+    if (tabName === 'playback' || tabName === 'preferences') tabName = 'settings';
     if (!VALID_TABS.includes(tabName)) {
         debugLog(`switchTab: unknown tab "${tabName}"`);
         return;
@@ -1816,6 +1824,14 @@ export function switchTab(tabName) {
     modalRoot.querySelectorAll('.dar-tab-panel').forEach(p => {
         p.classList.toggle('active', p.dataset.panel === tabName);
     });
+    if (tabName === 'library') renderLibrary();
+    if (tabName === 'nowplaying') renderNowPlaying();
+    if (tabName === 'playlists') renderPlaylists();
+    if (tabName === 'sounds') ambienceTab?.refresh();
+    if (tabName === 'settings') {
+        refreshPlaybackTab();
+        refreshPreferencesTab();
+    }
 }
 
 /**

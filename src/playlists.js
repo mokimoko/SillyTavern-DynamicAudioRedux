@@ -14,6 +14,7 @@ import {
     debugLog,
     debugError,
     audioEvents,
+    isAmbientTrack,
 } from './state.js';
 import { filterTracksByTags } from './player.js';
 import { darToast, darConfirm } from './ui.js';
@@ -375,7 +376,7 @@ export function createSmartPlaylist() {
             const trackListHtml = matches.map(path => {
                 const metadata = trackLibrary.metadata[path] || {};
                 const filename = path.split('/').pop();
-                return `<div style="padding: 0.25em 0; font-size: 0.9em; opacity: 0.8;">• ${metadata.title || filename}</div>`;
+                return `<div style="padding: 0.25em 0; font-size: 0.9em; opacity: 0.8;">• ${_plEsc(metadata.title || filename)}</div>`;
             }).join('');
 
             $('#preview_track_list').html(trackListHtml);
@@ -539,7 +540,7 @@ function openManualPlaylistEditor({ isEdit = false, name = '', existingTracks = 
         });
         trackLibrary.global.forEach(t => all.push({ path: t, source: 'global' }));
         (trackLibrary.imported || []).forEach(t => all.push({ path: t, source: 'imported' }));
-        return all;
+        return all.filter(track => !isAmbientTrack(track.path));
     }
 
     function trackDisplay(path, source) {
@@ -762,12 +763,12 @@ function editSmartPlaylist(name, playlist) {
 
             <div style="margin-bottom: 12px;">
                 <label for="edit_smart_playlist_name" style="display: block; margin-bottom: 4px;">Playlist Name</label>
-                <input type="text" class="text_pole" id="edit_smart_playlist_name" value="${name}">
+                <input type="text" class="text_pole" id="edit_smart_playlist_name" value="${_plEsc(name)}">
             </div>
 
             <div style="margin-bottom: 12px;">
                 <label for="edit_smart_playlist_tags" style="display: block; margin-bottom: 4px;">Base Tags (comma-separated)</label>
-                <input type="text" class="text_pole" id="edit_smart_playlist_tags" value="${(playlist.tags || []).join(', ')}">
+                <input type="text" class="text_pole" id="edit_smart_playlist_tags" value="${_plEsc((playlist.tags || []).join(', '))}">
             </div>
 
             <div style="margin-bottom: 12px;">
@@ -873,7 +874,7 @@ function editSmartPlaylist(name, playlist) {
             const trackListHtml = matches.map(path => {
                 const metadata = trackLibrary.metadata[path] || {};
                 const filename = path.split('/').pop();
-                return `<div style="padding: 0.25em 0; font-size: 0.9em; opacity: 0.8;">• ${metadata.title || filename}</div>`;
+                return `<div style="padding: 0.25em 0; font-size: 0.9em; opacity: 0.8;">• ${_plEsc(metadata.title || filename)}</div>`;
             }).join('');
 
             $('#edit_preview_track_list').html(trackListHtml);

@@ -7,6 +7,54 @@
    extensions.
    ========================================================================= */
 
+/* ---------- Scene ambience -------------------------------------------- */
+.dar-ambient-player {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr) 40px;
+    gap: 12px;
+    align-items: center;
+    padding: 18px;
+    margin-bottom: 18px;
+    background: var(--dar-bg-elevated);
+    border: 1px solid var(--dar-border-soft);
+    border-radius: 12px;
+}
+.dar-ambient-emblem { color: var(--dar-accent); font-size: 30px; text-align: center; }
+.dar-ambient-title { color: var(--dar-text-primary); font-size: 17px; font-weight: 600; overflow-wrap: anywhere; margin: 6px 0; }
+.dar-ambient-readout { min-width: 0; }
+.dar-ambient-readout .dar-section-title { margin: 0; }
+.dar-ambient-loop { font-size: 9px; letter-spacing: 1px; border: 1px solid var(--dar-accent-border); border-radius: 4px; color: var(--dar-accent); padding: 2px 4px; margin-left: 5px; }
+.dar-ambient-player .dar-ambient-transport { width: 40px; height: 40px; background: var(--dar-accent-soft); border-radius: 50%; }
+.dar-ambient-volume { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; }
+.dar-ambient-volume input { flex: 1; min-width: 40px; accent-color: var(--dar-accent); }
+.dar-ambient-volume output { min-width: 35px; color: var(--dar-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dar-ambient-background { color: var(--dar-text-secondary); font-size: 12px; margin: 14px 0 10px; overflow-wrap: anywhere; }
+.dar-ambient-background > i { margin-right: 5px; }
+.dar-ambient-link-actions, .dar-ambient-toolbar, .dar-ambient-add-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.dar-ambient-toolbar .dar-search-input { flex: 1; min-width: 120px; width: auto; padding: 8px 10px; background: var(--dar-bg-input); color: var(--dar-text-primary); border: 1px solid var(--dar-border-soft); border-radius: 6px; font-size: 12px; }
+.dar-ambient-add-row select { flex: 1; min-width: 160px; max-width: 100%; }
+.dar-ambient-row { display: flex; align-items: center; border-bottom: 1px solid var(--dar-border-hairline); border-left: 2px solid transparent; }
+.dar-ambient-row.selected { border-left-color: var(--dar-accent); }
+.dar-ambient-row.current { background: var(--dar-accent-soft); }
+.dar-ambient-pick { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 12px 10px; background: none; border: 0; color: var(--dar-text-secondary); text-align: left; cursor: pointer; }
+.dar-ambient-pick:hover { background: var(--dar-bg-hover); }
+.dar-ambient-pick > span { flex: 1; min-width: 0; }
+.dar-ambient-pick .dar-field-hint { display: block; margin-top: 3px; }
+.dar-ambient-row-title { color: var(--dar-text-primary); display: block; overflow-wrap: anywhere; }
+.dar-ambient-pick > i:last-child { font-size: 10px; }
+.dar-ambient-empty { text-align: center; padding: 30px 15px; color: var(--dar-text-secondary); }
+.dar-ambient-empty > i { font-size: 28px; color: var(--dar-accent-dim); margin-bottom: 12px; }
+.dar-ambient-empty .dar-field-hint { margin-top: 8px; }
+.dar-ambient-import { padding-top: 18px; margin-top: 16px; border-top: 1px solid var(--dar-border-soft); }
+.dar-ambient-import > label { display: block; margin-bottom: 10px; }
+.dar-ambient-scene .dar-field-hint { line-height: 1.5; }
+.dar-ambient-scene button:disabled, .dar-ambient-toolbar button:disabled, .dar-ambient-transport:disabled, .dar-ambient-add-row button:disabled { opacity: .4; cursor: default; }
+@media (max-width: 480px) {
+    .dar-ambient-player { grid-template-columns: 32px minmax(0, 1fr) 36px; padding: 12px; gap: 8px; }
+    .dar-ambient-emblem { font-size: 24px; }
+    .dar-ambient-title { font-size: 15px; }
+}
+
 /* ---------- Design tokens --------------------------------------------- */
 :root {
     /* =====================================================================
@@ -237,12 +285,15 @@
 /* ---------- Tabs ------------------------------------------------------ */
 .dar-tabs {
     display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
     align-items: center;
     padding: 0 14px;
     border-bottom: 1px solid var(--dar-border-hairline);
     position: relative;
 }
 .dar-tab {
+    flex-shrink: 0;
     padding: 10px 12px;
     font-size: 12px;
     font-weight: 500;
@@ -339,6 +390,7 @@
     transition: all var(--dar-t-fast);
     font-family: inherit;
 }
+.dar-text-btn[hidden] { display: none; }
 .dar-text-btn:hover {
     background: var(--dar-bg-hover);
     color: var(--dar-text-primary);
