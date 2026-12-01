@@ -4,6 +4,7 @@
  */
 
 import { getContext, extension_settings } from '../../../../extensions.js';
+import { saveSettingsDebounced } from '../../../../../script.js';
 
 import {
     DEBUG_PREFIX,
@@ -29,6 +30,11 @@ export function selectTrack(_skipForward = false, excludedTracks = new Set()) {
     const settings = extension_settings.audio;
     const characterName = getContext().name2;
     let candidates = [];
+    const rule = settings.keyword_music_enabled && playbackState.ruleMusic;
+    if (rule?.action === 'stopMusic') return null;
+    if (rule?.action === 'track') {
+        return !excludedTracks.has(rule.target) && !isAmbientTrack(rule.target) ? rule.target : null;
+    }
 
     if (settings.mode === 'instrumental') {
         const tags = ['instrumental'];
@@ -93,10 +99,26 @@ function nextRecoveryTrack(attempted) {
     return selectTrack(true, attempted);
 }
 
-export async function playTrack(trackPath) {
+export function clearMusicRuleSelection() {
+    playbackState.ruleMusic = null;
+    if (extension_settings.audio.keyword_music_enabled) {
+        extension_settings.audio.keyword_music_enabled = false;
+        saveSettingsDebounced();
+        audioEvents.dispatchEvent(new CustomEvent('keywordChannelsChanged'));
+        audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
+    }
+}
+
+export function pauseMusic() {
+    playRequest++;
+    $('#audio_bgm')[0]?.pause();
+}
+
+export async function playTrack(trackPath, { automatic = false } = {}) {
     if (!trackPath || isAmbientTrack(trackPath)) return false;
     const audio = $('#audio_bgm')[0];
     if (!audio) return false;
+    if (!automatic) clearMusicRuleSelection();
 
     playbackState.userPaused = false;
     const request = ++playRequest;
@@ -160,7 +182,7 @@ export function advanceToNextTrack() {
         while (nextIndex < playbackState.playQueue.length && isAmbientTrack(playbackState.playQueue[nextIndex])) nextIndex++;
         if (nextIndex < playbackState.playQueue.length) {
             playbackState.queueIndex = nextIndex;
-            playTrack(playbackState.playQueue[nextIndex]);
+            playTrack(playbackState.playQueue[nextIndex], { automatic: true });
             return true;
         }
         // Queue exhausted — clear and fall through to mode-based selection
@@ -168,7 +190,7 @@ export function advanceToNextTrack() {
     }
     const track = selectTrack(true);
     if (track) {
-        playTrack(track);
+        playTrack(track, { automatic: true });
         return true;
     }
     return false;

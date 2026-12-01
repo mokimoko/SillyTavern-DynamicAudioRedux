@@ -7,54 +7,6 @@
    extensions.
    ========================================================================= */
 
-/* ---------- Scene ambience -------------------------------------------- */
-.dar-ambient-player {
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr) 40px;
-    gap: 12px;
-    align-items: center;
-    padding: 18px;
-    margin-bottom: 18px;
-    background: var(--dar-bg-elevated);
-    border: 1px solid var(--dar-border-soft);
-    border-radius: 12px;
-}
-.dar-ambient-emblem { color: var(--dar-accent); font-size: 30px; text-align: center; }
-.dar-ambient-title { color: var(--dar-text-primary); font-size: 17px; font-weight: 600; overflow-wrap: anywhere; margin: 6px 0; }
-.dar-ambient-readout { min-width: 0; }
-.dar-ambient-readout .dar-section-title { margin: 0; }
-.dar-ambient-loop { font-size: 9px; letter-spacing: 1px; border: 1px solid var(--dar-accent-border); border-radius: 4px; color: var(--dar-accent); padding: 2px 4px; margin-left: 5px; }
-.dar-ambient-player .dar-ambient-transport { width: 40px; height: 40px; background: var(--dar-accent-soft); border-radius: 50%; }
-.dar-ambient-volume { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; }
-.dar-ambient-volume input { flex: 1; min-width: 40px; accent-color: var(--dar-accent); }
-.dar-ambient-volume output { min-width: 35px; color: var(--dar-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.dar-ambient-background { color: var(--dar-text-secondary); font-size: 12px; margin: 14px 0 10px; overflow-wrap: anywhere; }
-.dar-ambient-background > i { margin-right: 5px; }
-.dar-ambient-link-actions, .dar-ambient-toolbar, .dar-ambient-add-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-.dar-ambient-toolbar .dar-search-input { flex: 1; min-width: 120px; width: auto; padding: 8px 10px; background: var(--dar-bg-input); color: var(--dar-text-primary); border: 1px solid var(--dar-border-soft); border-radius: 6px; font-size: 12px; }
-.dar-ambient-add-row select { flex: 1; min-width: 160px; max-width: 100%; }
-.dar-ambient-row { display: flex; align-items: center; border-bottom: 1px solid var(--dar-border-hairline); border-left: 2px solid transparent; }
-.dar-ambient-row.selected { border-left-color: var(--dar-accent); }
-.dar-ambient-row.current { background: var(--dar-accent-soft); }
-.dar-ambient-pick { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 12px 10px; background: none; border: 0; color: var(--dar-text-secondary); text-align: left; cursor: pointer; }
-.dar-ambient-pick:hover { background: var(--dar-bg-hover); }
-.dar-ambient-pick > span { flex: 1; min-width: 0; }
-.dar-ambient-pick .dar-field-hint { display: block; margin-top: 3px; }
-.dar-ambient-row-title { color: var(--dar-text-primary); display: block; overflow-wrap: anywhere; }
-.dar-ambient-pick > i:last-child { font-size: 10px; }
-.dar-ambient-empty { text-align: center; padding: 30px 15px; color: var(--dar-text-secondary); }
-.dar-ambient-empty > i { font-size: 28px; color: var(--dar-accent-dim); margin-bottom: 12px; }
-.dar-ambient-empty .dar-field-hint { margin-top: 8px; }
-.dar-ambient-import { padding-top: 18px; margin-top: 16px; border-top: 1px solid var(--dar-border-soft); }
-.dar-ambient-import > label { display: block; margin-bottom: 10px; }
-.dar-ambient-scene .dar-field-hint { line-height: 1.5; }
-.dar-ambient-scene button:disabled, .dar-ambient-toolbar button:disabled, .dar-ambient-transport:disabled, .dar-ambient-add-row button:disabled { opacity: .4; cursor: default; }
-@media (max-width: 480px) {
-    .dar-ambient-player { grid-template-columns: 32px minmax(0, 1fr) 36px; padding: 12px; gap: 8px; }
-    .dar-ambient-emblem { font-size: 24px; }
-    .dar-ambient-title { font-size: 15px; }
-}
-
 /* ---------- Design tokens --------------------------------------------- */
 :root {
     /* =====================================================================
@@ -2201,3 +2153,115 @@
 
 /* Last input in the destination box shouldn't add trailing margin */
 .dar-upload-dest > .dar-upload-existing-row .dar-upload-text { margin-bottom: 0; }
+
+/* ---------- Keyword rules and sound library --------------------------- */
+.dar-tab-panel[data-panel="rules"], .dar-tab-panel[data-panel="sounds"] { container-type: inline-size; }
+.dar-tab-panel[data-panel="sounds"] [hidden],
+.dar-tab-panel[data-panel="rules"] [hidden] { display: none !important; }
+.dar-rule-list-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--dar-border-hairline); margin-bottom: 7px; }
+.dar-rule-list-head .dar-section-title { border: 0; margin: 0; padding: 0; }
+.dar-rule-list { margin-top: 8px; }
+.dar-rule-row {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) minmax(0, .95fr) minmax(0, 1.25fr) auto;
+    gap: 8px;
+    padding: 4px 0;
+}
+.dar-rule-number { color: var(--dar-text-muted); font-size: 11px; text-align: center; }
+.dar-rule-row .dar-rule-check { min-width: 0; max-width: 100%; justify-self: start; }
+.dar-rule-row .dar-rule-check input { flex: none; }
+.dar-rule-row .dar-rule-check strong, .dar-rule-detail, .dar-rule-conditions {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.dar-rule-detail { font-size: 11px; color: var(--dar-text-secondary); }
+.dar-rule-row:has(input:not(:checked)) :is(.dar-rule-check, .dar-rule-detail, .dar-rule-conditions) { opacity: .55; }
+.dar-rule-row .dar-rule-actions { flex-wrap: nowrap; gap: 2px; }
+.dar-rule-row .dar-rule-check, .dar-rule-check input { cursor: pointer; }
+.dar-rule-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dar-rule-actions button:disabled, .dar-rule-group button:disabled { opacity: .35; cursor: default; }
+.dar-rule-actions button:disabled:hover { background: transparent; }
+.dar-rule-status { color: var(--dar-text-muted); font-size: 11px; line-height: 1.6; margin: 12px 0; }
+.dar-rule-toggle { border: 0; padding: 0; }
+.dar-ambient-empty { text-align: center; padding: 30px 15px; color: var(--dar-text-secondary); }
+.dar-ambient-empty .dar-field-hint { margin-top: 8px; }
+.dar-rule-check { display: inline-flex; align-items: center; gap: 8px; color: var(--dar-text-secondary); font-size: 12px; }
+.dar-rule-check input { accent-color: var(--dar-accent); margin: 0; }
+.dar-rule-check strong { color: var(--dar-text-primary); font-size: 13px; overflow-wrap: anywhere; }
+.dar-rule-summary { font-family: inherit; color: var(--dar-accent); background: var(--dar-accent-wash); border-left: 2px solid var(--dar-accent-dim); padding: 9px 12px; margin: 12px 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.dar-rule-field { display: flex; flex-direction: column; gap: 3px; color: var(--dar-text-secondary); font-size: 12px; margin-top: 12px; min-width: 0; }
+.dar-rule-field .dar-upload-text, .dar-rule-field .dar-upload-select { margin: 4px 0; resize: vertical; }
+.dar-rule-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dar-rule-group { display: flex; align-items: center; gap: 8px; }
+.dar-rule-group > label { flex: 1; }
+.dar-rule-group > button { flex-shrink: 0; margin-top: 24px; }
+.dar-rule-advanced, .dar-rule-test { margin: 16px 0; color: var(--dar-text-secondary); font-size: 12px; }
+.dar-rule-advanced summary { cursor: pointer; padding: 5px 0; }
+.dar-rule-advanced .dar-rule-check { margin-top: 10px; }
+.dar-rule-error { color: var(--dar-err-bright); font-size: 12px; margin: 10px 0; }
+.dar-rule-error:empty { display: none; }
+.dar-rule-save { background: var(--dar-accent-soft); border-color: var(--dar-accent-border); }
+
+@container (max-width: 470px) {
+    .dar-rule-row { gap: 4px; }
+    .dar-rule-row .dar-rule-check { gap: 4px; }
+    .dar-rule-row .dar-rule-actions { gap: 0; }
+    .dar-rule-row .dar-text-btn { padding-inline: 5px; }
+    .dar-rule-row .dar-icon-btn { width: 24px; }
+    .dar-rule-columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+
+.dar-sound-entry {
+    grid-template-columns: 36px minmax(0, 1fr) 94px 26px;
+    gap: 8px;
+    padding: 5px 8px;
+    cursor: default;
+}
+.dar-row-stop-label, .dar-loop-active [data-sound-play] i { display: none; }
+.dar-loop-active .dar-row-stop-label { display: inline; }
+.dar-loop-active [data-sound-play] { width: 36px; color: var(--dar-text-primary); }
+.dar-stop-loop { white-space: nowrap; }
+.dar-sound-entry .dar-track-title { margin: 0; }
+.dar-sound-entry .dar-sound-type { min-width: 0; width: 100%; margin: 0; }
+.dar-sound-entry:not(.current):hover { background: transparent; }
+.dar-sound-entry.selected { border-left: 2px solid var(--dar-accent); padding-left: 6px; }
+.dar-sound-mixer { gap: 10px; }
+.dar-sound-mix-controls { display: flex; align-items: center; gap: 5px; }
+.dar-sound-mix-controls input { width: 102px; accent-color: var(--dar-accent); }
+.dar-sound-mix-controls output {
+    width: 32px;
+    text-align: right;
+    font-size: 10px;
+    color: var(--dar-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+.dar-tab-panel[data-panel="sounds"] button:disabled { opacity: .35; cursor: default; }
+.dar-tab-panel[data-panel="sounds"] button:disabled:hover { background: none; }
+.dar-sound-scene summary { cursor: pointer; }
+.dar-sound-scene .dar-field { gap: 10px; }
+.dar-sound-scene .dar-rule-actions { justify-content: flex-end; }
+.dar-sound-import {
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--dar-bg-elevated);
+    border: 1px solid var(--dar-border-hairline);
+    border-radius: var(--dar-radius-sm);
+}
+.dar-sound-import .dar-field { gap: 8px; }
+.dar-sound-from-music select { min-width: 0; max-width: 100%; }
+.dar-sound-from-music .dar-rule-actions { min-width: 0; max-width: 100%; }
+.dar-sound-toolbar .dar-search, .dar-sound-mixer .dar-field-label, .dar-sound-scene .dar-field-label { min-width: 0; }
+.dar-sound-mixer .dar-field-hint, .dar-sound-scene .dar-field-label { overflow-wrap: anywhere; }
+
+@container (max-width: 475px) {
+    .dar-sound-mixer { flex-wrap: wrap; }
+    .dar-sound-mix-controls { gap: 1px; margin-left: auto; }
+    .dar-sound-mix-controls input { width: 67px; }
+    .dar-sound-entry { gap: 4px; padding: 5px 2px; }
+    .dar-sound-entry.selected { padding-left: 0; }
+    .dar-sound-from-music, .dar-sound-scene .dar-field:last-child { flex-wrap: wrap; }
+    .dar-sound-toolbar button { padding: 6px; }
+    .dar-sound-scene .dar-rule-actions { justify-content: flex-start; }
+}

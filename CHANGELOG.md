@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0 — 2026-11-30
+
+### Added
+
+- A **Rules** tab with user-defined AND / OR / NOT keyword conditions, specific music-track or playlist targets, looping ambience, one-shot effects, and stop actions.
+- Independent automation controls in **Settings → Rule automation** for music, ambience and effects, with ordered priority, cooldowns, optional chat scope, whole-word/partial matching, sentence/reply scope, and a text-matching preview.
+- A searchable **Sounds** list with loop and one-shot filters, **Add sounds**, collapsible background links, **Loop / Play once** sound types, one-shot uploads and previews, and separate effects volume, mute and Stop controls. One-shot playback uses a single reusable audio element.
+- Event-driven matching on completed character replies, duplicate suppression, pause/manual overrides, and library persistence with recovery backups. No new polling or AI requests.
+
+### Changed
+
+- Each rule occupies one row. Hover over a shortened name, audio target, or keyword condition to see the full text.
+- Stop a loop from its row or with **Stop loop** in the playback controls. The loop stays selected for replay from the beginning.
+
+### Fixed
+
+- Bulk Auto-Tag respects the selected tracks. Imported filenames with spaces and leading numbers match the readable names in AI responses.
+- Corrected garbled punctuation in the Sounds search box, music picker, and loop playback status.
+
 ## 1.1.0 — 2026-11-30
 
 ### Added

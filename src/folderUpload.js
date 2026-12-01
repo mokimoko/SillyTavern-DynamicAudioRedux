@@ -279,7 +279,7 @@ function nativeAudioSender() {
  * folder), upload them via the Nebula plugin, then register + rescan so the
  * tracks appear in the library immediately.
  */
-export async function openFolderUploadModal(selectedFolder = null, { kind } = {}) {
+export async function openFolderUploadModal(selectedFolder = null, { kind, soundMode } = {}) {
     if (!isStoreWritable()) { darToast.error('Restore the audio library before uploading tracks.'); return; }
     const pluginFolders = Boolean((await probeFeatures())?.audioUpload);
     const existing = document.querySelector('.dar-folder-upload-backdrop');
@@ -356,7 +356,9 @@ export async function openFolderUploadModal(selectedFolder = null, { kind } = {}
     const $existingSel = q('upload-existing-select');
     const $subpath     = q('upload-subpath');
     if (kind === 'ambient') {
-        backdrop.querySelector('h3').innerHTML = '<i class="fa-solid fa-cloud-rain"></i> Upload Ambience';
+        backdrop.querySelector('h3').innerHTML = soundMode === 'once'
+            ? '<i class="fa-solid fa-bolt"></i> Upload One-shot Effects'
+            : '<i class="fa-solid fa-cloud-rain"></i> Upload Ambience';
         $newName.value = selectedFolder || 'Ambience';
     }
 
@@ -470,6 +472,7 @@ export async function openFolderUploadModal(selectedFolder = null, { kind } = {}
                     folder: topFolder, subfolder: parts.slice(topFolder.split('/').length, -1).join('/'),
                     nativeUploadPath: url ? name : undefined,
                     kind,
+                    soundMode,
                 };
             }), { notify: false });
         };

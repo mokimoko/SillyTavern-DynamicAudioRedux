@@ -17,7 +17,7 @@ import {
     getAllTrackPaths,
     audioEvents,
 } from './state.js';
-import { selectTrack, playTrack, onSkipTrack, onPreviousTrack } from './player.js';
+import { selectTrack, playTrack, onSkipTrack, onPreviousTrack, clearMusicRuleSelection, pauseMusic } from './player.js';
 import { scanTracks } from './scanner.js';
 import {
     updateMiniplayerVisibility,
@@ -27,6 +27,7 @@ import {
 import { migrateMetadata } from './trackList.js';
 import { openAudioModal } from './audioModal.js';
 import { setAmbienceEnabled } from './ambience.js';
+import { setEffectsEnabled } from './effects.js';
 
 export function handleAudioCommand(args, value) {
     // Action commands (no arguments)
@@ -37,7 +38,7 @@ export function handleAudioCommand(args, value) {
             case 'on': {
                 extension_settings.audio.enabled = true;
                 const track = selectTrack();
-                if (track) playTrack(track);
+                if (track) playTrack(track, { automatic: true });
                 updateMiniplayerVisibility();
                 saveSettingsDebounced();
                 return 'Audio enabled';
@@ -45,8 +46,9 @@ export function handleAudioCommand(args, value) {
 
             case 'off':
                 extension_settings.audio.enabled = false;
-                $('#audio_bgm')[0].pause();
+                pauseMusic();
                 setAmbienceEnabled(false);
+                setEffectsEnabled(false);
                 updateMiniplayerVisibility();
                 saveSettingsDebounced();
                 return 'Audio disabled';
@@ -166,6 +168,7 @@ export function handleAudioCommand(args, value) {
         if (args.mode === '') {
             return extension_settings.audio.mode;
         } else if (['instrumental', 'songs', 'playlist'].includes(args.mode)) {
+            clearMusicRuleSelection();
             extension_settings.audio.mode = args.mode;
             if (extension_settings.audio.enabled) {
                 const track = selectTrack();
@@ -184,6 +187,7 @@ export function handleAudioCommand(args, value) {
             return extension_settings.audio.active_playlist || '';
         } else {
             if (extension_settings.audio.playlists[playlistValue]) {
+                clearMusicRuleSelection();
                 extension_settings.audio.active_playlist = playlistValue;
                 if (extension_settings.audio.enabled && extension_settings.audio.mode === 'playlist') {
                     const track = selectTrack();
@@ -203,7 +207,7 @@ export function handleAudioCommand(args, value) {
             return extension_settings.audio.songs_emotion_filter;
         } else if (args.emotion === 'all' || EMOTION_TAGS.includes(args.emotion)) {
             extension_settings.audio.songs_emotion_filter = args.emotion;
-            if (extension_settings.audio.enabled && extension_settings.audio.mode === 'songs') {
+            if (extension_settings.audio.enabled && !extension_settings.audio.keyword_music_enabled && extension_settings.audio.mode === 'songs') {
                 const track = selectTrack();
                 if (track) playTrack(track);
             }
@@ -218,6 +222,7 @@ export function handleAudioCommand(args, value) {
             return extension_settings.audio.emotion_detection ? 'on' : 'off';
         } else {
             const enabled = args.autoswitch === 'on' || args.autoswitch === 'true';
+            if (enabled) clearMusicRuleSelection();
             extension_settings.audio.emotion_detection = enabled;
             hasChanges = true;
             results.push(`Auto-switch: ${enabled ? 'on' : 'off'}`);

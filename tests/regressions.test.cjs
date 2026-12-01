@@ -22,7 +22,7 @@ const response = (status, body) => ({
 // No server, LLM, actual audio, settings file, or live user data is accessed.
 async function harness(options = {}) {
     const disk = new Map(Object.entries(options.files ?? { 'dar_library.json': store() }));
-    const uploads = [], requests = [], toasts = [], timers = new Map(), html = [], handlers = new Map();
+    const uploads = [], requests = [], toasts = [], timers = new Map(), html = [], handlers = new Map(), hostEvents = new Map();
     const document = new EventTarget();
     document.visibilityState = 'visible';
     document.getElementById = () => null;
@@ -107,7 +107,10 @@ async function harness(options = {}) {
         if (specifier.endsWith('/script.js')) return synthetic('ST-script', {
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
             saveSettingsDebounced() {}, generateRaw: async () => '[]', chat: [],
-            eventSource: { on() {} }, event_types: { CHAT_CHANGED: 'chat_changed' },
+            eventSource: {
+                on(name, handler) { hostEvents.set(name, handler); },
+                removeListener(name) { hostEvents.delete(name); },
+            }, event_types: { CHAT_CHANGED: 'chat_changed', CHARACTER_MESSAGE_RENDERED: 'character_rendered' },
         });
         if (specifier.endsWith('/extensions.js')) return synthetic('ST-extensions', {
             extension_settings: settings, getContext: () => contextData,
@@ -128,6 +131,9 @@ async function harness(options = {}) {
         export * as scanner from './src/scanner.js';
         export * as ambience from './src/ambience.js';
         export * as scene from './src/ambienceScene.js';
+        export * as effects from './src/effects.js';
+        export * as rules from './src/keywordRules.js';
+        export * as matching from './src/keywordMatching.js';
         export * as commands from './src/slashCommands.js';
         export * as editor from './src/trackList.js';
         export * as tagging from './src/autoTag.js';
@@ -137,7 +143,7 @@ async function harness(options = {}) {
     await entry.link(link);
     await entry.evaluate();
     return { ...entry.namespace, disk, uploads, requests, toasts, audio, settings, contextData,
-        html, handlers, query, window, document,
+        html, handlers, query, window, document, hostEvents,
         async runTimers() {
             const callbacks = [...timers.values()]; timers.clear();
             for (const callback of callbacks) await callback();
@@ -157,6 +163,148 @@ function mockAmbienceAudio() {
     });
     return audio;
 }
+
+test('keyword matching supports literal OR/AND/NOT, sentence scope, Unicode and whole-word boundaries', async () => {
+    const { matching: m } = await harness();
+    const rule = { action: 'effect', groups: [['punch', 'kick'], ['missed', 'dodged']], exclude: ['imagined'] };
+    const entry = m.compileRule(rule);
+    const match = text => m.matchesRule(entry, m.prepareKeywordText(text));
+    assert.equal(match('He threw a PUNCH, but she dodged.'), true);
+    assert.equal(match('He kicked. She missed her bus.'), false);
+    assert.equal(match('He threw a punch. Later she dodged.'), false);
+    assert.equal(match('She imagined a punch, then dodged.'), false);
+    assert.equal(match('He punched, but missed.'), false);
+    assert.equal(m.matchesRule(m.compileRule({ ...rule, wholeWords: false }), m.prepareKeywordText('He punched but missed.')), true);
+    assert.equal(m.matchesRule(m.compileRule({ ...rule, matchScope: 'message' }), m.prepareKeywordText('He threw a punch. Later she dodged.')), true);
+    for (const word of ['café', '[slam]', 'a+b', '雨']) {
+        assert.equal(m.matchesRule(m.compileRule({ action: 'ambient', groups: [[word]] }), m.prepareKeywordText(`A ${word} appears.`)), true);
+    }
+    assert.equal(m.compileRule({ action: 'effect', groups: [[]] }), null);
+    assert.equal(match('```punch missed```'), false);
+});
+
+const keywordRule = (id, action, target, words = ['rain']) => ({
+    id, name: id, enabled: true, groups: [words], exclude: [], action, target, cooldown: 0, scope: 'all',
+});
+
+test('keyword channels play together, retain loops and tracks, skip incomplete replies, deduplicate and respect pause', async () => {
+    const h = await harness({ context: { chatId: 'one', chat: [] } });
+    await h.data.initDataStore();
+    const loop = mockAmbienceAudio(), shot = mockAmbienceAudio();
+    h.ambience.initAmbience(loop); h.effects.initEffects(shot);
+    let musicPlays = 0;
+    h.audio.play = async () => { h.audio.paused = false; musicPlays++; };
+    h.state.trackLibrary.global = ['/music.mp3'];
+    Object.assign(h.state.trackLibrary.metadata, {
+        '/rain.mp3': { kind: 'ambient' }, '/slam.mp3': { kind: 'ambient', soundMode: 'once' },
+    });
+    h.data.getStore().keywordRules = [keywordRule('music', 'track', '/music.mp3'),
+        keywordRule('loop', 'ambient', '/rain.mp3'), keywordRule('effect', 'effect', '/slam.mp3')];
+    h.rules.initKeywordRules();
+    assert(h.hostEvents.has('character_rendered'));
+    for (const channel of ['music', 'ambient', 'effects']) h.rules.setKeywordChannel(channel, true);
+    h.contextData.chat.push({ mes: 'The rain fell.', swipe_id: 0 });
+    h.contextData.streamingProcessor = { isFinished: false };
+    await h.rules.processKeywordMessage(0);
+    assert.equal(musicPlays, 0);
+    h.contextData.streamingProcessor = null;
+    await h.rules.processKeywordMessage(0);
+    assert.equal(musicPlays, 1); assert.equal(loop.plays.length, 1); assert.equal(shot.plays.length, 1);
+    assert.equal(loop.loop, true); assert.equal(shot.loop, false);
+    await h.rules.processKeywordMessage(0);
+    h.contextData.chat.push({ mes: 'More rain fell.' });
+    await h.rules.processKeywordMessage(1);
+    assert.equal(musicPlays, 1); assert.equal(loop.plays.length, 1); assert.equal(shot.plays.length, 1);
+    h.playback = h.state.playbackState;
+    h.playback.userPaused = true; h.audio.pause();
+    await h.ambience.setAmbienceEnabled(false); h.effects.setEffectsEnabled(false);
+    h.contextData.chat.push({ mes: 'Rain again.' });
+    await h.rules.processKeywordMessage(2);
+    assert.equal(musicPlays, 1); assert.equal(loop.plays.length, 1);
+    h.rules.resetKeywordChat();
+    assert.equal(shot.paused, true); assert.equal(h.playback.ruleMusic, null);
+});
+
+test('keyword priority, chat scope and cooldown are applied separately from one-shot voice limits', async () => {
+    const h = await harness({ context: { chatId: 'one', chat: [] } });
+    await h.data.initDataStore();
+    const shot = mockAmbienceAudio(); h.effects.initEffects(shot);
+    Object.assign(h.state.trackLibrary.metadata, { '/high.mp3': { kind: 'ambient', soundMode: 'once' }, '/low.mp3': { kind: 'ambient', soundMode: 'once' } });
+    const high = { ...keywordRule('high', 'effect', '/high.mp3'), cooldown: 3600, scope: 'chat', chatKey: h.rules.currentChatKey() };
+    h.data.getStore().keywordRules = [
+        { ...keywordRule('other-chat', 'effect', '/low.mp3'), scope: 'chat', chatKey: 'other' }, high,
+        keywordRule('low', 'effect', '/low.mp3'),
+    ];
+    h.rules.setKeywordChannel('effects', true);
+    h.contextData.chat.push({ mes: 'rain' }); await h.rules.processKeywordMessage(0);
+    assert.equal(shot.src, '/high.mp3');
+    shot.paused = true; shot.dispatchEvent(new Event('ended'));
+    h.contextData.chat.push({ mes: 'rain' }); await h.rules.processKeywordMessage(1);
+    assert.equal(shot.src, '/low.mp3');
+    assert.equal(shot.plays.length, 2);
+    h.contextData.chat.push({ mes: 'rain', is_user: true }); await h.rules.processKeywordMessage(2);
+    h.contextData.chat.push({ mes: 'rain', is_system: true }); await h.rules.processKeywordMessage(3);
+    h.contextData.chat.push({ mes: 'rain' }); await h.rules.processKeywordMessage(4, 'first_message');
+    assert.equal(shot.plays.length, 2);
+});
+
+test('music rules support playlists and individual tracks, suppress emotion switching, stop, and yield to manual choice', async () => {
+    const h = await harness({ settings: { emotion_detection: true }, context: { chatId: 'one', chat: [] } });
+    await h.data.initDataStore();
+    h.audio.play = async () => { h.audio.paused = false; };
+    h.state.trackLibrary.global = ['/a.mp3', '/b.mp3'];
+    h.settings.audio.playlists.Tavern = { type: 'manual', tracks: ['/a.mp3', '/b.mp3'] };
+    h.data.getStore().keywordRules = [keywordRule('tavern', 'playlist', 'Tavern', ['tavern']),
+        keywordRule('theme', 'track', '/a.mp3', ['stranger']), keywordRule('silence', 'stopMusic', '', ['silence'])];
+    h.rules.setKeywordChannel('music', true);
+    h.contextData.chat.push({ mes: 'Inside the tavern.' }); await h.rules.processKeywordMessage(0);
+    assert.equal(h.settings.audio.mode, 'playlist'); assert.equal(h.audio.src, '/a.mp3');
+    h.player.advanceToNextTrack(); await Promise.resolve();
+    assert.equal(h.audio.src, '/b.mp3'); assert.equal(h.settings.audio.keyword_music_enabled, true);
+    h.contextData.chat.push({ mes: 'A stranger arrived.' }); await h.rules.processKeywordMessage(1);
+    assert.equal(h.audio.src, '/a.mp3'); assert.equal(h.player.selectTrack(), '/a.mp3');
+    h.state.playbackState.currentEmotion = 'joy'; await h.emotion.moduleWorker();
+    assert.equal(h.audio.src, '/a.mp3');
+    h.contextData.chat.push({ mes: 'Silence followed.' }); await h.rules.processKeywordMessage(2);
+    assert.equal(h.audio.paused, true); assert.equal(h.player.selectTrack(), null);
+    await h.player.playTrack('/b.mp3');
+    assert.equal(h.settings.audio.keyword_music_enabled, false); assert.equal(h.state.playbackState.ruleMusic, null);
+});
+
+test('keyword rules and sound playback types use backed-up library persistence', async () => {
+    const h = await harness(); await h.data.initDataStore();
+    const rule = keywordRule('rain-rule', 'ambient', '/rain.mp3');
+    h.data.getStore().keywordRules = [rule];
+    h.data.getStore().customExtension = { preserved: true };
+    h.state.trackLibrary.metadata['/shot.mp3'] = { kind: 'ambient', soundMode: 'once' };
+    h.data.markDirty(); await h.data.flushStore();
+    assert.deepEqual(clone(h.disk.get('dar_library.json').keywordRules), [rule]);
+    assert.equal(h.disk.get('dar_library.json').tracks['/shot.mp3'].soundMode, 'once');
+    assert.equal(h.disk.get('dar_library.json').customExtension.preserved, true);
+    assert.equal(h.uploads[0].name, 'dar_library.backup.json');
+    const broken = await harness({ files: { 'dar_library.json': { ...store(), keywordRules: [{ id: 'bad', groups: ['invalid'] }] } } });
+    await broken.data.initDataStore();
+    assert.equal(broken.data.isStoreWritable(), false); assert.equal(broken.uploads.length, 0);
+});
+
+test('one-shot previews have independent volume, allow manual playback while rules are off, and reject stale failures', async () => {
+    const h = await harness();
+    const shot = mockAmbienceAudio(); h.effects.initEffects(shot);
+    let rejectFirst;
+    shot.play = function () {
+        this.paused = false;
+        if (!rejectFirst) return new Promise((_, reject) => { rejectFirst = reject; });
+        return Promise.resolve();
+    };
+    const first = h.effects.playEffect('/first.mp3', { preview: true });
+    await h.effects.playEffect('/second.mp3', { preview: true });
+    rejectFirst(new Error('old failure')); await first;
+    assert.equal(shot.src, '/second.mp3'); assert.equal(h.effects.effectState.error, '');
+    h.effects.setEffectsVolume(23); assert.equal(shot.volume, .23);
+    assert.equal(h.settings.audio.bgm_volume, 50);
+    h.commands.handleAudioCommand({}, 'off');
+    assert.equal(shot.paused, true); assert.equal(h.effects.effectState.currentTrack, null);
+});
 
 test('ambience transport and volume stay independent of music; stale play failures cannot replace a newer choice', async () => {
     const h = await harness({ settings: { enabled: false, ambient_volume: 30, ambient_muted: false } });
@@ -485,6 +633,21 @@ test('imported tracks are offered for bulk tagging and are not orphaned by migra
     assert.deepEqual(clone(tagger.getUntaggedTracks()), [imported]);
     assert.match(h.editor.migrateMetadata(), /No orphaned metadata/);
     assert.equal(h.state.trackLibrary.metadata[imported].folder, 'Music');
+});
+
+test('auto-tag matches readable numbered imports and keeps ambiguous titles separate', async () => {
+    const h = await harness();
+    const paths = ['/music/10.%20Elven%20Dawn.mp3', '/music/2.%20Theme.mp3', '/music/3.%20Theme.mp3', '/user/files/dar_upload.ogg'];
+    const library = { metadata: { [paths[3]]: { originalName: 'Finale: Home.ogg' } } };
+    const tagger = new h.tagging.AutoTag(library, h.settings, () => {}, [], async ({ prompt }) => {
+        assert.match(prompt.at(-1).content, /10\. Elven Dawn/);
+        assert.doesNotMatch(prompt.at(-1).content, /%20|dar_upload/);
+        return '1. 10. Elven Dawn: calm, gentle\n- Theme: ambiguous\n2. Theme: tense\nFinale: Home\nTags: joy';
+    });
+    const matches = await tagger.getAITagSuggestions(paths);
+    assert.deepEqual(clone(matches.map(({ path, tags }) => [path, tags])), [
+        [paths[0], ['calm', 'gentle']], [paths[1], ['tense']], [paths[3], ['joy']],
+    ]);
 });
 
 test('playlist-from-chat tag search and AI suggestions include imported tracks', async () => {

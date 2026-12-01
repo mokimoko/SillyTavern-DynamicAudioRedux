@@ -45,10 +45,12 @@ export function refreshAmbientScene(play = true) {
 
 export function followAmbientBackground(enabled) {
     extension_settings.audio.ambient_follow_background = enabled;
+    if (enabled) extension_settings.audio.keyword_ambient_enabled = false;
     saveSettingsDebounced();
     refreshAmbientScene(false);
     resumeAmbience();
     notifyAmbience();
+    audioEvents.dispatchEvent(new CustomEvent('keywordChannelsChanged'));
 }
 
 export function linkAmbientBackground(path) {

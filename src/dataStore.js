@@ -65,6 +65,7 @@ function createEmptyStore() {
         folders: {},             // folderName -> { addedAt, lastSyncedAt }
         playlists: {},           // name -> { type, tracks, tags, ... }
         characterDefaults: {},   // charName -> { playlist?, ... }
+        keywordRules: [],         // Ordered rules; first matching rule wins per channel.
     };
 }
 
@@ -332,15 +333,16 @@ export function registerImportedTracks(tracks, { notify = true } = {}) {
     const store = getStore();
     let added = 0;
     let changed = false;
-    for (const { url, originalName, folder, subfolder, nativeUploadPath, kind } of tracks) {
+    for (const { url, originalName, folder, subfolder, nativeUploadPath, kind, soundMode } of tracks) {
         const existing = store.tracks[url] || {};
         if (existing.folder === folder && (existing.subfolder || '') === (subfolder || '') &&
             existing.originalName === originalName && (!nativeUploadPath || existing.nativeUploadPath === nativeUploadPath) &&
-            (!kind || existing.kind === kind)) continue;
+            (!kind || existing.kind === kind) && (!soundMode || existing.soundMode === soundMode)) continue;
         store.tracks[url] = {
             ...(nativeUploadPath ? { title: originalName.replace(/\.[^.]+$/, ''), nativeUploadPath } : {}),
             ...existing,
             ...(kind ? { kind } : {}),
+            ...(soundMode ? { soundMode } : {}),
             folder,
             subfolder: subfolder ?? existing.subfolder ?? '',
             originalName: originalName || existing.originalName,
