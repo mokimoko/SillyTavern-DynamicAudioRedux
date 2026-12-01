@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 — 2026-12-01
+
+### Fixed
+
+- Click or drag the song slider in the miniplayer or at the top of the audio modal to seek. Both sliders have a larger hit area and stay in sync with playback.
+- Removed the dark background behind both sliders in light themes. The progress line now uses the active theme’s colors.
+
 ## 1.2.0 — 2026-11-30
 
 ### Added

@@ -188,24 +188,52 @@
     color: var(--dar-text-muted);
     font-variant-numeric: tabular-nums;
 }
-.dar-np-progress {
+:is(#dar-audio-modal-backdrop, #audio_miniplayer) input.dar-seek-slider {
     flex: 1;
-    height: 2px;
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 6%, transparent);
-    border-radius: 1px;
+    min-width: 0;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    appearance: none;
+    /* Themes can force a solid background on both the input and its native track. */
+    border: 0 !important;
+    box-shadow: none !important;
+    filter: none !important;
+    background: transparent !important;
+    --dar-seek-rail: linear-gradient(to right, var(--dar-text-secondary) var(--dar-played, 0%), var(--dar-neutral-active-dim) 0);
     cursor: pointer;
-    position: relative;
-    overflow: hidden;
 }
-.dar-np-progress-fill {
-    height: 100%;
-    width: 0%;
+:is(#dar-audio-modal-backdrop, #audio_miniplayer) .dar-seek-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    background: var(--dar-seek-rail) !important;
+    border: 0 !important;
+    border-radius: 2px;
+    box-shadow: none !important;
+}
+:is(#dar-audio-modal-backdrop, #audio_miniplayer) .dar-seek-slider::-moz-range-track {
+    height: 3px;
+    background: var(--dar-seek-rail) !important;
+    border: 0 !important;
+    border-radius: 2px;
+    box-shadow: none !important;
+}
+:is(#dar-audio-modal-backdrop, #audio_miniplayer) .dar-seek-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 10px;
+    margin-top: -3.5px;
+    border: 0;
+    border-radius: 50%;
     background: var(--dar-text-secondary);
-    border-radius: 1px;
-    position: relative;
-    transition: background var(--dar-t-fast);
 }
-.dar-np-progress:hover .dar-np-progress-fill { background: var(--dar-text-primary); }
+:is(.dar-modal, .dar-miniplayer) .dar-seek-slider::-moz-range-thumb {
+    width: 10px;
+    height: 10px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--dar-text-secondary);
+}
+:is(.dar-modal, .dar-miniplayer) .dar-seek-slider:disabled { opacity: 0.5; cursor: default; }
 .dar-np-controls { display: flex; gap: 2px; }
 .dar-np-controls [data-dar="np-volume"] { margin-left: 4px; }
 
@@ -773,21 +801,6 @@
 .dar-mp-btn:hover {
     background: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent);
     color: var(--dar-text-primary);
-}
-.dar-mp-progress {
-    flex: 1;
-    height: 2px;
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 10%, transparent);
-    border-radius: 1px;
-    position: relative;
-    overflow: hidden;
-    cursor: pointer;
-}
-.dar-mp-progress-fill {
-    height: 100%;
-    width: 0%;
-    background: var(--dar-neutral-active-strong);
-    border-radius: 1px;
 }
 
 /* ---------- Modal scrollbar (WebKit) ---------------------------------- */

@@ -49,7 +49,6 @@ import {
     onSkipTrack,
     playTrack,
     selectTrack,
-    formatTime,
     filterTracksByTags,
     addToQueue,
     removeFromQueue,
@@ -76,6 +75,7 @@ import { openFolderImportModal } from './folderImport.js';
 import { openFolderUploadModal, openBgmUploadModal, isBgmUploadAvailable } from './folderUpload.js';
 import { openPlaylistFromChatModal } from './playlistFromChat.js';
 import { makeModalDraggable } from './draggableModal.js';
+import { wireSeekSlider } from './seekSlider.js';
 import { ambiencePanel, wireAmbienceTab } from './ambienceUI.js';
 import { keywordRulesPanel, ruleAutomationSection, wireKeywordRulesTab, wireRuleAutomation } from './keywordRulesUI.js';
 
@@ -101,9 +101,8 @@ function buildModal() {
                         <div class="dar-np-title" data-dar="np-title">No track playing</div>
                         <div class="dar-np-scrubber">
                             <span data-dar="np-time-current">0:00</span>
-                            <div class="dar-np-progress" data-dar="np-progress">
-                                <div class="dar-np-progress-fill" data-dar="np-progress-fill"></div>
-                            </div>
+                            <input class="dar-seek-slider" data-dar="np-progress" type="range"
+                                   min="0" max="1" step="any" value="0" aria-label="Song position" disabled>
                             <span data-dar="np-time-total">0:00</span>
                         </div>
                     </div>
@@ -294,7 +293,6 @@ function buildModal() {
     draggableModal = makeModalDraggable(modalShell, modalShell.querySelector('.dar-now-playing'), {
         prefix: 'dar-modal',
         draggingClass: 'dar-modal-dragging',
-        ignoreSelector: '.dar-np-progress',
     });
 
     // Default active tab
@@ -342,10 +340,7 @@ function buildModal() {
 
 // Cached DOM refs (set once in wireNowPlaying, used by update helpers)
 let $npTitle = null;
-let $npTimeCurrent = null;
-let $npTimeTotal = null;
-let $npProgressFill = null;
-let $npProgress = null;
+let refreshSeekSlider = null;
 let $npPlayPauseIcon = null;
 let $npLoopBtn = null;
 let $npVolumeBtn = null;
@@ -361,10 +356,6 @@ function wireNowPlaying() {
 
     // Cache element refs
     $npTitle        = q('np-title');
-    $npTimeCurrent  = q('np-time-current');
-    $npTimeTotal    = q('np-time-total');
-    $npProgressFill = q('np-progress-fill');
-    $npProgress     = q('np-progress');
     $npPlayPauseIcon = q('np-playpause')?.querySelector('i');
     $npLoopBtn      = q('np-loop');
     $npVolumeBtn    = q('np-volume');
@@ -436,9 +427,8 @@ function wireNowPlaying() {
 
     // ---- Audio element listeners ----
     const audio = $('#audio_bgm')[0];
+    refreshSeekSlider = wireSeekSlider(q('np-progress'), audio, modalRoot, q('np-time-current'), q('np-time-total'));
     if (audio) {
-        // Progress + time updates (~4×/sec via timeupdate, browser-native)
-        audio.addEventListener('timeupdate', onTimeUpdate);
         // Sync play/pause icon whenever playback state changes
         audio.addEventListener('play',  syncPlayPauseIcon);
         audio.addEventListener('pause', syncPlayPauseIcon);
@@ -449,17 +439,6 @@ function wireNowPlaying() {
         });
         // Sync volume icon when muted state changes (e.g. from miniplayer)
         audio.addEventListener('volumechange', syncVolumeIcon);
-    }
-
-    // ---- Click-to-seek on progress bar ----
-    if ($npProgress) {
-        $npProgress.addEventListener('click', (e) => {
-            const audio = $('#audio_bgm')[0];
-            if (!audio || !audio.duration) return;
-            const rect = $npProgress.getBoundingClientRect();
-            const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            audio.currentTime = pct * audio.duration;
-        });
     }
 
     // ---- Event bus: react to track changes ----
@@ -488,20 +467,6 @@ function refreshNowPlaying() {
     const filename = playbackState.currentTrack.split('/').pop()
         .replace(/\.[^.]+$/, '');  // strip extension for display
     $npTitle.textContent = meta.title || decodeURIComponent(filename);
-}
-
-/**
- * Called on audio timeupdate — drives progress fill + time labels.
- */
-function onTimeUpdate() {
-    if (!modalRoot || modalRoot.style.display === 'none') return;
-    const audio = $('#audio_bgm')[0];
-    if (!audio || !audio.duration || !isFinite(audio.duration)) return;
-
-    const pct = (audio.currentTime / audio.duration) * 100;
-    if ($npProgressFill) $npProgressFill.style.width = `${pct}%`;
-    if ($npTimeCurrent)  $npTimeCurrent.textContent = formatTime(audio.currentTime);
-    if ($npTimeTotal)    $npTimeTotal.textContent = formatTime(audio.duration);
 }
 
 /**
@@ -1779,7 +1744,7 @@ export function openAudioModal() {
     syncVolumeIcon();
     switchTab(activeTab);
     refreshLibraryCount();
-    onTimeUpdate();
+    refreshSeekSlider();
     debugLog('Audio modal opened');
 }
 

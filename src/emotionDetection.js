@@ -15,7 +15,6 @@ import {
 } from './state.js';
 import { scanCharacterTracks } from './scanner.js';
 import { selectTrack, playTrack } from './player.js';
-import { updateMiniplayerProgress } from './miniplayer.js';
 
 const emotionMap = {
     'happy': 'joy',
@@ -78,10 +77,6 @@ export async function moduleWorker() {
     if (playbackState.cooldownTimer > 0) {
         playbackState.cooldownTimer -= UPDATE_INTERVAL;
     }
-
-    // Update miniplayer progress display (modal subscribes to audio
-    // timeupdate directly, so no need to push to it from here)
-    if (extension_settings.audio.miniplayer_enabled) updateMiniplayerProgress();
 
     const newEmotion = detectEmotion(context);
     if (newEmotion !== playbackState.currentEmotion) {

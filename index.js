@@ -30,10 +30,7 @@ import {
     advanceToNextTrack,
 } from './src/player.js';
 import { moduleWorker } from './src/emotionDetection.js';
-import {
-    updateMiniplayerVisibility,
-    updateMiniplayerProgress,
-} from './src/miniplayer.js';
+import { updateMiniplayerVisibility } from './src/miniplayer.js';
 import { handleAudioCommand } from './src/slashCommands.js';
 import { openAudioModal } from './src/audioModal.js';
 import { initAmbience } from './src/ambience.js';
@@ -107,14 +104,6 @@ jQuery(async () => {
         if (extension_settings.audio.enabled && !playbackState.userPaused && !extension_settings.audio.loop_single) {
             advanceToNextTrack();
         }
-    });
-
-    // Metadata loaded → refresh duration-dependent UI (the modal and the
-    // miniplayer subscribe to the audio element directly for the
-    // moment-to-moment timeupdate events; this just kicks the miniplayer
-    // once at load time so the initial display isn't blank.)
-    $('#audio_bgm').on('loadedmetadata', () => {
-        updateMiniplayerProgress();
     });
 
     // --- Initial scan + worker setup ---

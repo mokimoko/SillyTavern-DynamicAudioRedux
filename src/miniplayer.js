@@ -24,7 +24,8 @@
 import { saveSettingsDebounced } from '../../../../../script.js';
 import { extension_settings } from '../../../../extensions.js';
 
-import { playbackState, audioEvents, debugLog } from './state.js';
+import { audioEvents, debugLog } from './state.js';
+import { wireSeekSlider } from './seekSlider.js';
 import { onSkipTrack } from './player.js';
 import { openAudioModal } from './audioModal.js';
 import { showVolumePopup, hideVolumePopup } from './ui.js';
@@ -37,6 +38,7 @@ const SNAP_GAP = 8;           // px gap from edge after snapping
 
 // Drag state (module-scoped). Null when not dragging.
 let dragState = null;
+let refreshSeekSlider = null;
 
 // ---- Construction ----------------------------------------------------
 
@@ -53,9 +55,8 @@ export function createMiniplayer() {
             <button class="dar-mp-btn" id="miniplayer_mute" title="Mute/Unmute" type="button">
                 <i class="fa-solid fa-volume-high" id="miniplayer_mute_icon"></i>
             </button>
-            <div class="dar-mp-progress" id="miniplayer_progress">
-                <div class="dar-mp-progress-fill" id="miniplayer_progress_fill"></div>
-            </div>
+            <input class="dar-seek-slider" id="miniplayer_progress" type="range"
+                   min="0" max="1" step="any" value="0" aria-label="Song position" disabled>
             <button class="dar-mp-btn" id="miniplayer_next" title="Next track" type="button">
                 <i class="fa-solid fa-forward"></i>
             </button>
@@ -72,7 +73,6 @@ export function createMiniplayer() {
 
     updateMiniplayerPosition();
     updateMiniplayerContent();
-    updateMiniplayerProgress();
 }
 
 // ---- Control wiring --------------------------------------------------
@@ -110,15 +110,7 @@ function wireMiniplayerControls(mp) {
         hideVolumePopup();
     });
 
-    // Click-to-seek on progress bar (matches now-playing scrubber pattern in audioModal.js).
-    const progress = mp.querySelector('#miniplayer_progress');
-    progress.addEventListener('click', (e) => {
-        const audio = document.getElementById('audio_bgm');
-        if (!audio || !audio.duration || !isFinite(audio.duration)) return;
-        const rect = progress.getBoundingClientRect();
-        const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        audio.currentTime = pct * audio.duration;
-    });
+    refreshSeekSlider = wireSeekSlider(mp.querySelector('#miniplayer_progress'), document.getElementById('audio_bgm'), mp);
 }
 
 // ---- Drag wiring -----------------------------------------------------
@@ -126,8 +118,7 @@ function wireMiniplayerControls(mp) {
 function wireMiniplayerDrag(mp) {
     mp.addEventListener('pointerdown', (e) => {
         // Buttons and the progress bar handle their own interactions.
-        if (e.target.closest('button')) return;
-        if (e.target.closest('.dar-mp-progress')) return;
+        if (e.target.closest('button, input')) return;
         // Mouse: left button only. Touch/pen: pointerType !== 'mouse', allow.
         if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -248,20 +239,6 @@ export function updateMiniplayerContent() {
     applyVolumeIcon();
 }
 
-export function updateMiniplayerProgress() {
-    const fill = document.getElementById('miniplayer_progress_fill');
-    if (!fill || playbackState.isSeeking) return;
-
-    const audio = document.getElementById('audio_bgm');
-    if (!audio || !audio.duration || !isFinite(audio.duration)) {
-        fill.style.width = '0%';
-        return;
-    }
-
-    const pct = (audio.currentTime / audio.duration) * 100;
-    fill.style.width = pct + '%';
-}
-
 export function updateMiniplayerVisibility() {
     const shouldShow = !!(extension_settings.audio.miniplayer_enabled && extension_settings.audio.enabled);
 
@@ -271,6 +248,7 @@ export function updateMiniplayerVisibility() {
         }
         const mp = document.getElementById('audio_miniplayer');
         if (mp) mp.style.display = '';
+        refreshSeekSlider?.();
     } else {
         const mp = document.getElementById('audio_miniplayer');
         if (mp) mp.style.display = 'none';
