@@ -39,6 +39,8 @@ import { openAudioModal } from './src/audioModal.js';
 import { initAmbience } from './src/ambience.js';
 import { initAmbientScene } from './src/ambienceScene.js';
 import { handleAmbientCommand } from './src/ambienceCommands.js';
+import { initEffects } from './src/effects.js';
+import { initKeywordRules } from './src/keywordRules.js';
 
 // ============================================
 // SETTINGS LIFECYCLE
@@ -85,11 +87,12 @@ jQuery(async () => {
     // the user may add).
     $('#audio_settings').remove();
     $('#extensions_settings').append(
-        '<div id="audio_settings" style="display:none;"><audio id="audio_bgm"></audio><audio id="dar_ambient" preload="none" loop></audio></div>'
+        '<div id="audio_settings" style="display:none;"><audio id="audio_bgm"></audio><audio id="dar_ambient" preload="none" loop></audio><audio id="dar_effect" preload="none"></audio></div>'
     );
 
     loadSettings();
     initAmbience(document.getElementById('dar_ambient'));
+    initEffects(document.getElementById('dar_effect'));
 
     // Hydrate the persistent library/playlists store from
     // user/files/dar_library.json. Must run BEFORE scanTracks so
@@ -101,7 +104,7 @@ jQuery(async () => {
     // --- Audio element events ---
     // Track-ended → auto-advance unless single-loop is on
     $('#audio_bgm').on('ended', () => {
-        if (!extension_settings.audio.loop_single) {
+        if (extension_settings.audio.enabled && !playbackState.userPaused && !extension_settings.audio.loop_single) {
             advanceToNextTrack();
         }
     });
@@ -121,6 +124,7 @@ jQuery(async () => {
 
     await scanTracks();
     initAmbientScene();
+    initKeywordRules();
 
     const totalTracks = getAllTrackPaths().length;
     const totalMetadata = Object.keys(trackLibrary.metadata).length;

@@ -1,6 +1,6 @@
 # Dynamic Audio Redux
 
-**Version 1.1.0** · [Changelog](CHANGELOG.md)
+**Version 1.2.0** · [Changelog](CHANGELOG.md)
 
 An extension for [SillyTavern](https://github.com/SillyTavern/SillyTavern) and [TauriTavern](https://github.com/Darkatse/TauriTavern) with background music that reacts to your chat and optional looping scene ambience. Pick tracks by emotion, tag your library with AI, build playlists from your conversations, or just let it shuffle through whatever you've got.
 
@@ -15,7 +15,7 @@ Based on the original [Dynamic Audio](https://github.com/SillyTavern/Extension-A
 
 **Three Playback Modes** — Instrumental (emotion-matched background music), Songs (any music, optionally filtered by emotion), or Playlist (smart tag-based or hand-picked manual playlists).
 
-**AI Auto-Tagging** — Point it at your untagged tracks and let an LLM tag them with emotions and metadata. Bulk-tag 10/15/20 tracks at a time, or click the wand icon on any single row for a one-off tag. Preview and edit before saving.
+**AI Auto-Tagging** — Point it at your untagged tracks and let an LLM tag them with emotions and metadata. Bulk-tag 10/15/20 tracks at a time, or click the wand icon on any single row for a one-off tag. Select rows to limit Auto-Tag to those tracks, or clear the selection to use the whole library. Preview and edit before saving.
 
 **Playlist From Chat** — Generate a smart playlist based on the current scene. The AI reads recent messages and either picks tracks from your library or generates a tag-based playlist that pulls in whatever fits the mood.
 
@@ -24,6 +24,8 @@ Based on the original [Dynamic Audio](https://github.com/SillyTavern/Extension-A
 **Audio Library Modal** — The main UI. One tabbed modal with live now-playing controls, your full track library with search and filters, playlist management with a two-column drag-to-reorder editor, and a Settings tab for playback, miniplayer, and advanced options.
 
 **Scene Ambience** — A dedicated Sounds tab for rain, forests, cafés, fireplaces, and other loops. Independent playback and volume, uploads, optional background links, and `/d-ambient` commands.
+
+**Keyword Audio Rules** — Use your own AND / OR / NOT conditions to select a music track, a playlist, looping ambience, or a one-shot effect. Music, ambience and effects have independent automation controls.
 
 ## Installation
 
@@ -62,13 +64,35 @@ On SillyTavern with the Nebula Loader server plugin, **Upload to Folder** writes
 
 Open **Audio Library → Sounds** to play a looping scene sound, such as rain, a forest, a café or a fireplace. Ambience has its own play/pause, mute and volume controls, so it works with or without music. Music transport and emotion changes leave it alone.
 
-- **Upload ambience** uses the same host-compatible upload flow as music. Uploads appear in Sounds and stay out of music shuffle, playlists and AI music tagging.
+- **Add sounds → Upload files** uses the same host-compatible upload flow as music. Uploads appear in Sounds and stay out of music shuffle, playlists and AI music tagging.
 - **Scan** also discovers files in `assets/ambient/`, including assets downloaded for the original Dynamic Audio extension.
-- To use audio already imported into DAR, choose it at the bottom of Sounds and click **Move to Sounds**. The music-note button moves it back into the music library without deleting the file.
-- Turn on **Follow the scene background** to switch automatically. Select a sound and click **Use selected sound here** to link it to the current background. A sound can serve several backgrounds. Matching filenames also work (`bedroom-clean.mp3` for `bedroom clean.jpg`). An unmatched background stays quiet.
-- Pause ambience to keep it quiet through background and chat changes. Press Play to resume. Background links and sound classification are saved with the library; playback preferences are saved with settings.
+- To use audio already imported into DAR, choose it under **Add sounds → From music library** and click **Move to Sounds**. The music-note button moves it back into the music library without deleting the file.
+- Under **Background links**, select **Link selected loop** to pair the selected loop with the current background. Turn on **Follow scene background** to switch automatically. A sound can serve several backgrounds. Matching filenames also work (`bedroom-clean.mp3` for `bedroom clean.jpg`). An unmatched background stays quiet.
+- Click **Stop** beside the playing loop, or **Stop loop** under **Sound playback**, to end it. The loop stays selected and starts from the beginning the next time you play it. Use Pause to resume from the same position. Background links and sound classification are saved with the library; playback preferences are saved with settings.
 
-Use `/d-ambient library` to open Sounds, `/d-ambient "Rain"` to select a sound, `on` / `off` to play or pause, `auto` / `manual` to change selection, and `/d-ambient volume=30` to set its volume. `/d-audio off` stops both channels.
+Use `/d-ambient library` to open Sounds, `/d-ambient "Rain"` to select a sound, `on` / `off` to play or pause, `auto` / `manual` to change selection, and `/d-ambient volume=30` to set its volume. `/d-audio off` stops music, ambience, and effects.
+
+### One-shot effects
+
+In **Sounds → Add sounds**, set **Playback type** to **Play once** before uploading or moving audio from your music library. Each sound also has a **Loop / Play once** selector, so you can change its type later. Use **All**, **Loops**, or **One-shots** to filter the list. Press the play button beside a sound to hear it. Manual previews work with one-shot rules turned off. Effects have their own volume, mute and Stop controls and play over music and ambience. They stay out of music playlists and background-linked loops.
+
+## Keyword audio rules
+
+Open **Audio Library → Rules → New rule**. Name the rule, enter its keywords, and choose an action: **Play music track**, **Play playlist**, **Play looping ambience**, **Play one-shot effect**, **Stop music**, or **Stop ambience**.
+
+- **Contains any** matches alternative words or phrases (OR). Separate them with commas or new lines.
+- **Add AND condition** adds another group that must also match. Each group can contain its own alternatives.
+- **Unless it contains any** excludes a match (NOT).
+- Matching ignores capitalization and uses whole words by default. Conditions apply within the same sentence or line; **Matching options** can use the entire reply or allow partial words instead.
+- Choose **All chats** or **This chat**, and set a cooldown to limit repeated triggers. **Match preview** checks the conditions as you type a sample reply.
+
+For example, `punch, kick` in the first group and `missed, dodged` in an AND group can play a whoosh. A separate rule for `entered the tavern` can select a tavern playlist or a specific music track. Keywords are literal text patterns; add the phrases and exclusions that fit your writing.
+
+Enable **Music rules**, **Ambience rules**, and/or **One-shot rules** under **Settings → Rule automation**. Enabling music or ambience rules arms that channel for the next matching reply. Music rules take precedence over expression switching; ambience rules take precedence over background following. Manually choosing music or a loop turns that channel's rules off. Pausing keeps its rules quiet until you resume or re-enable the channel.
+
+Rules check newly completed character replies, including newly generated swipes and continuations. Opening a chat or re-rendering the same reply does not replay effects. Each reply can trigger the first eligible rule in each channel; reorder rules with the arrows to set priority. Music and loops keep playing when no new rule matches, and repeated matches do not restart their playback. A specific-track rule keeps that track selected until another rule or manual selection changes it. A playlist follows its normal order or shuffle setting. One-shot effects play one at a time; a trigger during an active effect is skipped rather than queued. `/d-audio off` stops all three channels and disables one-shot rules.
+
+Rules and sound types are saved with the backed-up audio library. Matching runs locally on the new reply with no additional AI calls, prompt instructions, or polling.
 
 ## Tagging Tracks
 

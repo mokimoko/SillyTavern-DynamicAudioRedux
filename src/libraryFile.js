@@ -38,6 +38,13 @@ export function validateLibrary(data) {
             throw new Error('Invalid track metadata');
         }
     }
+    if (data.keywordRules !== undefined && (!Array.isArray(data.keywordRules) ||
+        data.keywordRules.some(rule => !isRecord(rule) || typeof rule.id !== 'string' ||
+            !Array.isArray(rule.groups) || rule.groups.some(group => !Array.isArray(group) ||
+                group.some(word => typeof word !== 'string')) ||
+            (rule.exclude !== undefined && (!Array.isArray(rule.exclude) || rule.exclude.some(word => typeof word !== 'string')))))) {
+        throw new Error('Invalid keyword rules');
+    }
     return data;
 }
 

@@ -32,6 +32,11 @@ export const defaultSettings = {
     ambient_enabled: false,
     ambient_follow_background: false,
     ambient_selected: null,
+    keyword_music_enabled: false,
+    keyword_ambient_enabled: false,
+    effects_enabled: false,
+    effects_volume: 50,
+    effects_muted: false,
 
     emotion_detection: true,
     instrumental_only: true,
@@ -103,12 +108,20 @@ export function getAllAudioPaths(library = trackLibrary) {
     ])];
 }
 
-export function getAmbientPaths() {
+export function getSoundPaths() {
     return [...new Set([
         ...trackLibrary.ambient,
         ...Object.entries(trackLibrary.metadata).filter(([, meta]) => meta.kind === 'ambient')
             .map(([path]) => path),
     ])];
+}
+
+export function isEffectTrack(path) {
+    return isAmbientTrack(path) && trackLibrary.metadata[path]?.soundMode === 'once';
+}
+
+export function getAmbientPaths() {
+    return getSoundPaths().filter(path => !isEffectTrack(path));
 }
 
 // Imported folders are user-curated and stay available when global BGM is off.
@@ -128,6 +141,7 @@ export function getSourceTrackPaths(characterName = null, includeGlobal = true, 
 export const playbackState = {
     currentTrack: null,
     userPaused: false,
+    ruleMusic: null,
     previousTrack: null,
     currentEmotion: 'neutral',
     playQueue: [],

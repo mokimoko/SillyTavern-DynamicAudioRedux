@@ -2,8 +2,8 @@
  * src/audioModal.js — unified tabbed audio modal.
  *
  * The single user-facing UI for the extension: a tabbed modal with a live
- * now-playing strip across the top and five tabs: Now Playing, Library,
- * Sounds, Playlists, and Settings.
+ * now-playing strip across the top and six tabs: Now Playing, Library,
+ * Sounds, Playlists, Rules, and Settings.
  *
  * Now-playing strip:
  *   - Title/progress/time driven by the <audio> element + playbackState
@@ -55,6 +55,7 @@ import {
     removeFromQueue,
     clearQueue,
     playQueueTrack,
+    clearMusicRuleSelection,
 } from './player.js';
 import { scanTracks, saveMetadata } from './scanner.js';
 import { openTrackEditor, migrateMetadata } from './trackList.js';
@@ -76,9 +77,10 @@ import { openFolderUploadModal, openBgmUploadModal, isBgmUploadAvailable } from 
 import { openPlaylistFromChatModal } from './playlistFromChat.js';
 import { makeModalDraggable } from './draggableModal.js';
 import { ambiencePanel, wireAmbienceTab } from './ambienceUI.js';
+import { keywordRulesPanel, ruleAutomationSection, wireKeywordRulesTab, wireRuleAutomation } from './keywordRulesUI.js';
 
 const MODAL_ID = 'dar-audio-modal-backdrop';
-const VALID_TABS = ['nowplaying', 'library', 'sounds', 'playlists', 'settings'];
+const VALID_TABS = ['nowplaying', 'library', 'sounds', 'playlists', 'rules', 'settings'];
 const DEFAULT_TAB = 'nowplaying';
 
 let modalRoot = null;      // the .dar-modal-backdrop element (full overlay)
@@ -86,6 +88,8 @@ let modalShell = null;     // the inner .dar-modal element
 let draggableModal = null;
 let activeTab = DEFAULT_TAB;
 let ambienceTab = null;
+let rulesTab = null;
+let refreshRuleAutomation = null;
 
 function buildModal() {
     const html = `
@@ -119,6 +123,7 @@ function buildModal() {
                     <button class="dar-tab" data-tab="library"     type="button">Library</button>
                     <button class="dar-tab" data-tab="sounds"      type="button">Sounds</button>
                     <button class="dar-tab" data-tab="playlists"   type="button">Playlists</button>
+                    <button class="dar-tab" data-tab="rules"       type="button">Rules</button>
                     <button class="dar-tab" data-tab="settings"    type="button">Settings</button>
                     <div class="dar-tabs-spacer"></div>
                     <div class="dar-tab-meta" data-dar="tab-meta">— tracks</div>
@@ -127,11 +132,13 @@ function buildModal() {
                 <!-- Tab content (placeholders; populated in later steps) -->
                 <div class="dar-tab-content">
                     <div class="dar-tab-panel" data-panel="sounds">${ambiencePanel}</div>
+                    <div class="dar-tab-panel" data-panel="rules">${keywordRulesPanel}</div>
                     <div class="dar-tab-panel" data-panel="nowplaying">
                         <div class="dar-npt-header" data-dar="npt-header"></div>
                         <div class="dar-npt-list" data-dar="npt-list"></div>
                     </div>
                     <div class="dar-tab-panel" data-panel="settings">
+                        ${ruleAutomationSection}
                         <div class="dar-section">
                             <div class="dar-section-title">Playback</div>
                             <div class="dar-field">
@@ -148,7 +155,7 @@ function buildModal() {
                             <div class="dar-field">
                                 <div class="dar-field-label">
                                     <div class="dar-field-name">Auto-switch on emotion</div>
-                                    <div class="dar-field-hint">Change track when chat emotion shifts</div>
+                                    <div class="dar-field-hint">Change track when chat emotion shifts. Music rules take precedence while enabled.</div>
                                 </div>
                                 <div class="dar-toggle" data-dar="pb-emotion-detection" role="switch" tabindex="0"></div>
                             </div>
@@ -325,6 +332,8 @@ function buildModal() {
     wirePlaylistsTab();
     wirePreferencesTab();
     ambienceTab = wireAmbienceTab(modalRoot.querySelector('[data-panel="sounds"]'), () => tabVisible('sounds'));
+    refreshRuleAutomation = wireRuleAutomation(modalRoot.querySelector('[data-panel="settings"]'), () => tabVisible('settings'));
+    rulesTab = wireKeywordRulesTab(modalRoot.querySelector('[data-panel="rules"]'), () => tabVisible('rules'));
 }
 
 // ----------------------------------------------------------------------
@@ -373,7 +382,7 @@ function wireNowPlaying() {
             ensureAudioEnabled();
             // Nothing loaded — pick a track and play it
             const track = selectTrack();
-            if (track) playTrack(track);
+            if (track) playTrack(track, { automatic: true });
             return;
         }
         if (audio.paused) {
@@ -627,6 +636,9 @@ function wireNowPlayingTab() {
  * @returns {{ tracks: string[], label: string, isPlaylist: boolean, playlistName: string|null }}
  */
 function resolveCurrentContext() {
+    const rule = extension_settings.audio.keyword_music_enabled && playbackState.ruleMusic;
+    if (rule?.action === 'track') return { tracks: [rule.target], label: 'Keyword rule · music track', isPlaylist: false, playlistName: null };
+    if (rule?.action === 'stopMusic') return { tracks: [], label: 'Stopped by keyword rule', isPlaylist: false, playlistName: null };
     const mode = extension_settings.audio.mode;
     const context = getContext();
     const characterName = context.name2;
@@ -836,6 +848,7 @@ function wirePlaybackTab() {
 
     // Mode select — change setting, update UI, dispatch event, reselect track
     $pbMode.addEventListener('change', () => {
+        clearMusicRuleSelection();
         const newMode = $pbMode.value;
         extension_settings.audio.mode = newMode;
         // Re-render include-global toggle (rebinds to mode-specific setting)
@@ -853,6 +866,7 @@ function wirePlaybackTab() {
     // Auto-switch on emotion (toggle)
     $pbEmotionDetection.addEventListener('click', () => {
         const newVal = !extension_settings.audio.emotion_detection;
+        if (newVal) clearMusicRuleSelection();
         extension_settings.audio.emotion_detection = newVal;
         $pbEmotionDetection.classList.toggle('on', newVal);
         audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
@@ -870,7 +884,7 @@ function wirePlaybackTab() {
         audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
         $pbIncludeGlobal.classList.toggle('on', newVal);
         // Reselect if playing in matching mode
-        if (extension_settings.audio.enabled) {
+        if (extension_settings.audio.enabled && !extension_settings.audio.keyword_music_enabled) {
             const track = selectTrack();
             if (track) playTrack(track);
         }
@@ -897,7 +911,7 @@ function wirePlaybackTab() {
         extension_settings.audio.songs_emotion_filter = $pbEmotionFilter.value;
         audioEvents.dispatchEvent(new CustomEvent('modeChanged'));
         // Reselect if playing in songs mode
-        if (extension_settings.audio.enabled && extension_settings.audio.mode === 'songs') {
+        if (extension_settings.audio.enabled && !extension_settings.audio.keyword_music_enabled && extension_settings.audio.mode === 'songs') {
             const track = selectTrack();
             if (track) playTrack(track);
         }
@@ -1015,7 +1029,7 @@ function wireLibraryTab() {
 
     // Auto-Tag — opens the AutoTag modal (direct import from autoTag.js)
     q('lib-autotag').addEventListener('click', () => {
-        openAutoTagModal();
+        openAutoTagModal([...playbackState.selectedTracks]);
     });
 
     // Add Folder — opens the folder import / management modal
@@ -1547,6 +1561,7 @@ function wirePlaylistsTab() {
         }
 
         // Default card click: toggle active playlist
+        clearMusicRuleSelection();
         const isActive = extension_settings.audio.active_playlist === name;
         extension_settings.audio.active_playlist = isActive ? null : name;
 
@@ -1828,7 +1843,9 @@ export function switchTab(tabName) {
     if (tabName === 'nowplaying') renderNowPlaying();
     if (tabName === 'playlists') renderPlaylists();
     if (tabName === 'sounds') ambienceTab?.refresh();
+    if (tabName === 'rules') rulesTab?.refresh();
     if (tabName === 'settings') {
+        refreshRuleAutomation?.();
         refreshPlaybackTab();
         refreshPreferencesTab();
     }

@@ -89,7 +89,7 @@ export async function moduleWorker() {
         pendingEmotion = newEmotion;
         audioEvents.dispatchEvent(new CustomEvent('emotionChanged'));
     }
-    if (!extension_settings.audio.emotion_detection || isQueueActive() ||
+    if (extension_settings.audio.keyword_music_enabled || !extension_settings.audio.emotion_detection || isQueueActive() ||
         extension_settings.audio.loop_single || playbackState.userPaused) {
         pendingEmotion = null;
         return;
@@ -97,7 +97,7 @@ export async function moduleWorker() {
     if (pendingEmotion === null || playbackState.cooldownTimer > 0) return;
     pendingEmotion = null;
     const track = selectTrack();
-    if (track && track !== playbackState.currentTrack && await playTrack(track)) {
+    if (track && track !== playbackState.currentTrack && await playTrack(track, { automatic: true })) {
         playbackState.cooldownTimer = extension_settings.audio.cooldown * 1000;
     }
 }

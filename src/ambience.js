@@ -82,6 +82,13 @@ export async function playAmbience(path) {
     }
 }
 
+export function stopAmbience() {
+    extension_settings.audio.ambient_enabled = false;
+    saveSettingsDebounced();
+    ambientState.error = '';
+    pauseAmbience(true);
+}
+
 export function resumeAmbience() {
     const s = extension_settings.audio;
     const path = s.ambient_follow_background ? ambientState.sceneTrack : s.ambient_selected;
@@ -102,8 +109,10 @@ export function setAmbienceEnabled(enabled) {
 export function selectAmbience(path) {
     Object.assign(extension_settings.audio, {
         ambient_selected: path, ambient_enabled: true, ambient_follow_background: false,
+        keyword_ambient_enabled: false,
     });
     saveSettingsDebounced();
+    audioEvents.dispatchEvent(new CustomEvent('keywordChannelsChanged'));
     return playAmbience(path);
 }
 

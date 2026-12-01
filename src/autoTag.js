@@ -17,6 +17,58 @@ const debugError = (...args) => {
     if (extension_settings?.audio?.debug_mode) console.error(DEBUG_PREFIX, ...args);
 };
 
+function trackTitle(path, library) {
+    const meta = library.metadata[path] || {};
+    if (meta.title) return meta.title;
+    let filename = meta.originalName;
+    if (!filename) {
+        filename = path.split('/').pop();
+        try { filename = decodeURIComponent(filename); } catch { /* Keep filenames containing a literal percent. */ }
+    }
+    return filename.replace(/\.(mp3|wav|ogg|flac|m4a|aac|opus|mp4|webm)$/i, '');
+}
+
+function normalizeTitle(value) {
+    return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function parseTagSuggestions(response, names) {
+    const withoutNumber = value => value.replace(/^\d+[.)]\s*/, '');
+    const titles = new Set(names.map(normalizeTitle));
+    function resolve(label) {
+        const literal = normalizeTitle(label);
+        if (titles.has(literal)) return literal;
+        const name = literal.replace(/^[•*-]\s*/, '').replace(/^\*+|\*+$/g, '').trim();
+        if (titles.has(name)) return name;
+        const bare = withoutNumber(name);
+        if (titles.has(bare)) return bare;
+        // Models sometimes drop a filename's track number. Only accept a unique match.
+        const matches = [...titles].filter(title => withoutNumber(title) === bare);
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    const suggestions = new Map();
+    const lines = response.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let title = resolve(line);
+        let tagText;
+        if (title && i + 1 < lines.length) {
+            tagText = lines[++i].replace(/^(?:tags?\s*:|[-•*]\s+)\s*/i, '');
+        } else {
+            // Try the longest title first so a colon inside a track name survives.
+            for (let end = line.lastIndexOf(':'); end > 0; end = line.lastIndexOf(':', end - 1)) {
+                title = resolve(line.slice(0, end));
+                if (title) { tagText = line.slice(end + 1); break; }
+            }
+        }
+        if (!tagText) continue;
+        const tags = tagText.split(',').map(tag => tag.trim()).filter(Boolean);
+        if (tags.length) suggestions.set(title, tags);
+    }
+    return suggestions;
+}
+
 export class AutoTag {
     constructor(trackLibrary, extension_settings, saveMetadata, EMOTION_TAGS, generateRaw) {
         this.trackLibrary = trackLibrary;
@@ -51,12 +103,8 @@ export class AutoTag {
         this.debugLog(`Requesting AI tags for ${tracks.length} tracks...`);
         
         // Build track list for AI
-        const trackNames = tracks.map(path => {
-            const metadata = this.trackLibrary.metadata[path] || {};
-            const filename = path.split('/').pop();
-            return metadata.title || filename;
-        });
-        
+        const trackNames = tracks.map(path => trackTitle(path, this.trackLibrary));
+
         // Build prompt
         const messages = [];
         
@@ -83,11 +131,8 @@ export class AutoTag {
         
         // User message with track list
         let trackListMessage = `Tag these tracks:\n\n`;
-        trackNames.forEach((name, idx) => {
-            trackListMessage += `${idx + 1}. ${name}\n`;
-        });
-
-        trackListMessage += `\nRemember: Use the exact format with bullet points (•) and colons (:)`;
+        trackListMessage += trackNames.map(name => `- ${name}`).join('\n') + '\n';
+        trackListMessage += '\nCopy each title exactly, including any leading track number.';
 
         messages.push({
             role: 'user',
@@ -107,97 +152,12 @@ export class AutoTag {
             this.debugLog('AI response received');
             this.debugLog('Raw AI response:\n' + result); // Log full response for debugging
             
-            // Extract tags using multiple regex patterns to be more forgiving
-            const suggestions = new Map();
-            
-            // Pattern 1: Bullet point with colon (• Track Name: tags)
-            let trackRegex = /[•\-\*]\s*([^:]+):\s*([^\n]+)/g;
-            let match;
-            
-            while ((match = trackRegex.exec(result)) !== null) {
-                const trackName = match[1].trim();
-                const tagsString = match[2].trim();
-                const tags = tagsString.split(',').map(t => t.trim()).filter(Boolean);
-                
-                if (trackName && tags.length > 0) {
-                    suggestions.set(trackName, tags);
-                }
-            }
-            
-            // Pattern 2: Numbered list (1. Track Name: tags)
-            if (suggestions.size === 0) {
-                this.debugLog('Trying numbered list pattern...');
-                trackRegex = /^\d+\.\s*([^:]+):\s*([^\n]+)/gm;
-                
-                while ((match = trackRegex.exec(result)) !== null) {
-                    const trackName = match[1].trim();
-                    const tagsString = match[2].trim();
-                    const tags = tagsString.split(',').map(t => t.trim()).filter(Boolean);
-                    
-                    if (trackName && tags.length > 0) {
-                        suggestions.set(trackName, tags);
-                    }
-                }
-            }
-            
-            // Pattern 3: Just track name on one line, tags on next (fallback)
-            if (suggestions.size === 0) {
-                this.debugLog('Trying multi-line pattern...');
-                trackRegex = /^(.+?)\n\s*(?:Tags?:|-)?\s*(.+?)$/gm;
-                
-                while ((match = trackRegex.exec(result)) !== null) {
-                    const trackName = match[1].trim();
-                    const tagsString = match[2].trim();
-                    
-                    // Skip if it looks like headers or other content
-                    if (trackName.toLowerCase().includes('track') && trackName.toLowerCase().includes('tags')) {
-                        continue;
-                    }
-                    
-                    const tags = tagsString.split(',').map(t => t.trim()).filter(Boolean);
-                    
-                    if (trackName && tags.length > 0 && tags.length <= 10) {
-                        suggestions.set(trackName, tags);
-                    }
-                }
-            }
-            
-            this.debugLog(`Extracted ${suggestions.size} tracks from AI response`);
-            
-            if (suggestions.size === 0) {
-                throw new Error('Could not extract any tags from AI response. Check console for raw response.');
-            }
-            
-            this.debugLog(`AI suggested tags for ${suggestions.size} tracks`);
-            
-            // Map track names back to paths
-            const taggedTracks = [];
-            tracks.forEach(path => {
-                const metadata = this.trackLibrary.metadata[path] || {};
-                const filename = path.split('/').pop();
-                const trackName = metadata.title || filename;
-                
-                // Try to find match in suggestions
-                let matchedTags = null;
-                for (const [suggestedName, tags] of suggestions.entries()) {
-                    if (trackName.toLowerCase() === suggestedName.toLowerCase() ||
-                        trackName.toLowerCase().includes(suggestedName.toLowerCase()) ||
-                        suggestedName.toLowerCase().includes(trackName.toLowerCase())) {
-                        matchedTags = tags;
-                        break;
-                    }
-                }
-                
-                if (matchedTags) {
-                    taggedTracks.push({
-                        path,
-                        trackName,
-                        tags: matchedTags
-                    });
-                }
+            const suggestions = parseTagSuggestions(result, trackNames);
+            return tracks.flatMap((path, i) => {
+                const trackName = trackNames[i];
+                const tags = suggestions.get(normalizeTitle(trackName));
+                return tags ? [{ path, trackName, tags }] : [];
             });
-            
-            return taggedTracks;
             
         } catch (error) {
             debugError('AI tagging failed:', error);
@@ -316,7 +276,8 @@ export class AutoTag {
         
         if (preselectedTracks.length > 0) {
             // Filter preselected to only untagged ones
-            availableTracks = preselectedTracks.filter(path => untaggedTracks.includes(path));
+            const eligible = new Set(untaggedTracks);
+            availableTracks = preselectedTracks.filter(path => eligible.has(path));
             
             if (availableTracks.length === 0) {
                 darToast.info('Selected tracks are already tagged!');
@@ -423,7 +384,7 @@ export class AutoTag {
 // Lets callers (audioModal.js, index.js extensions-menu, etc.) trigger the
 // auto-tag UI without manually wiring up dependencies.
 
-export function openAutoTagModal() {
+export function openAutoTagModal(preselectedTracks = []) {
     const autoTag = new AutoTag(
         trackLibrary,
         extension_settings,
@@ -431,7 +392,7 @@ export function openAutoTagModal() {
         EMOTION_TAGS,
         generateRaw,
     );
-    autoTag.openModal();
+    autoTag.openModal(preselectedTracks);
 }
 
 
@@ -452,9 +413,7 @@ export async function autoTagSingle(trackPath) {
         generateRaw,
     );
 
-    const meta = trackLibrary.metadata[trackPath] || {};
-    const filename = trackPath.split('/').pop();
-    const displayName = meta.title || decodeURIComponent(filename.replace(/\.[^.]+$/, ''));
+    const displayName = trackTitle(trackPath, trackLibrary);
 
     darToast.info(`Asking AI to tag "${displayName}"...`);
 
