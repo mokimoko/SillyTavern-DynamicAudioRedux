@@ -1,6 +1,6 @@
 # Dynamic Audio Redux
 
-**Version 1.2.0** · [Changelog](CHANGELOG.md)
+**Version 1.2.1** · [Changelog](CHANGELOG.md)
 
 An extension for [SillyTavern](https://github.com/SillyTavern/SillyTavern) and [TauriTavern](https://github.com/Darkatse/TauriTavern) with background music that reacts to your chat and optional looping scene ambience. Pick tracks by emotion, tag your library with AI, build playlists from your conversations, or just let it shuffle through whatever you've got.
 
